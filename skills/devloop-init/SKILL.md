@@ -53,6 +53,9 @@ description: >
    - 为每类关键技术附上**权威官方文档 URL**，便于 AI 在开发时按需查询。
 2. **业务与代码地图提取**：
    - 工程/模块目录划分与分层依赖方向。
+   - **项目目录与职责地图**：基于真实源码标出页面、布局、路由定义/注册、共享组件、业务组件、状态管理、API Client、类型/模型、样式/资源和测试所在位置；仅列本仓实际存在的类别。不能仅凭目录名推断职责，应检查入口、导入关系与代表性文件。
+   - **前端调用链**：选取相关业务的代表页面，追踪「URL/路由 → 页面/布局 → 业务组件/共享组件 → 状态或 Hook/Composable → API Client」；说明菜单、权限守卫、懒加载或文件路由约定（实际存在时）。区分前端页面路由与后端 API 路由，记录公共组件与模块私有组件边界及新增页面/路由的真实注册点。
+   - 地图使用「职责 | 实际目录/文件 | 代表入口 | 修改时联动位置」表，附精简源码目录树与可点击文件锚点。覆盖主要结构和代表性链路，不逐个枚举全部组件；纯后端按 Controller/Endpoint、Service/Handler、Domain、Repository/ORM、Job 等实际职责整理，不虚构页面或组件。
    - 核心业务模块 → 路由前缀 → 核心 Service/Handler 映射表。
    - 外部系统集成（第三方 Client / SDK / Webhook）。
    - 典型样板模块锚点（如 `DevTemplate` 或代表性 CRUD 模块）与高频编码铁律/踩坑点。
@@ -73,7 +76,7 @@ description: >
     ├── <repo-slug>-devloop/
     │   └── SKILL.md                           ← 总路由 Skill（含 Use when / Don't use when frontmatter）
     └── knowledge/
-        ├── 01-project-overview.md             ← 项目概览、目录地图、业务模块与外部集成、启动入口、开发铁律、事实源索引
+        ├── 01-project-overview.md             ← 项目概览、源码目录职责地图、页面/组件/路由关系、业务模块与外部集成、事实源索引
         ├── 02-tech-stack.md                   ← 全量技术栈清册（精确版本 + 本仓用法 + 官方文档 URL）
         ├── 03-guides/                         ← 2~4 份贴合本仓技术栈的实操手册（语法/迁移/ORM与加密/任务与配置）
         └── 04-run-test-deliver.md             ← 前后端启动方式、测试配置地图、单测/格式门禁、实测留证模板、PR 交付模板
@@ -84,10 +87,13 @@ description: >
 > - Node/TS 前端项目：`typescript-and-framework.md`、`state-routing-and-api.md`、`build-env-and-proxy.md`
 > - Python/Go/Java 项目：按「语言与框架惯例」「ORM/数据库迁移」「安全/加密/配置」「异步任务/MQ」切分。
 
+目录地图默认放在 `01-project-overview.md` 的独立章节；大型前端或 monorepo 可按实际复杂度拆到专项指南，并从概览与 README 链接，不复制两份事实。生成入口明确：先读索引，再按当前任务、角色和阶段读取对应章节；需求侧读业务与入口，开发/审查侧读相关组件、路由和边界，测试侧读目标入口、交互链及运行留证指南，不要求通读 `.devloop/`。双仓库各自记录本仓事实，跨仓关联只写已核实的接口/入口。
+
 ### Step 4：自动化校验（交付前必跑）
 1. **相对链接零断链校验**：遍历 `AGENTS.md` 与 `.devloop/**/*.md` 中所有相对 Markdown 链接（忽略 `http://`、`https://`、`mailto:` 和纯 `#anchor`），确认目标文件在当前工作区 100% 存在（`Broken links: 0`）。
 2. **敏感信息巡检**：检查生成文件是否意外包含密码、ConnectionString、Bearer Token、API Key、私钥。
 3. **启动命令核验**：逐条核对写入 `AGENTS.md` 与 `04-run-test-deliver.md` 的命令、profile 名、npm/pnpm script 名、端口与健康检查路径与仓库源码完全一致。
+4. **结构地图核验**：核对实际路径及代表性路由到页面、组件到 API 的导入/注册链。动态路由无法静态确定时标注证据与限制，不编造 URL；目录改名或路由机制变更后更新受影响地图和索引。
 
 ### Step 5：汇报结果（不自动提交）
 - 用简洁清单列出新增/更新的文件（带可点击链接）、扫描范围与排除目录、链接/安全校验结果。

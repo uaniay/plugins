@@ -11,7 +11,16 @@ description: 编写稳定、可诊断、不卡死的 Playwright UI 自动化与�
 
 ---
 
-## 核心原则：先探针、后操作（严禁盲写大脚本）
+## 核心原则
+
+### 原则 A：一切基于实际代码核实，严禁靠猜测写脚本（强制）
+
+你持有完整的前后端源码，编写或修改任何 UI / API 验收脚本前，**必须先读真实代码再写，绝不靠经验或猜测**：
+- **登录与 Token**：查登录成功回调、状态管理与 `axios` 拦截器源码，确认 Token 返回后存在哪里（`localStorage` / `sessionStorage` / Cookie）、精确的 Key 与嵌套路径、是否加密，以及请求头需要带哪些认证/租户字段。
+- **页面路由与组件定位**：查前端页面与组件源码，确认真实路由、按钮文案/图标、`data-testid` / `aria-label`、弹窗与下拉菜单是否走 Portal 挂载、触发条件（如是否需先 hover 或满足某状态才渲染）。
+- **接口与数据结构**：查前端 API 封装和后端 Controller / Service 源码，确认精确的 URL、HTTP 方法、请求体字段（如 `scope`、`stageInfoId`、必填参数）与响应结构（如长整型 ID、错误码含义）。
+
+### 原则 B：先探针、后操作（严禁盲写大脚本）
 
 大多数 Playwright 卡死和反复失败，源于“没看清 DOM 和认证态就一口气写 300 行脚本”。强制拆成 4 个短步执行：
 
@@ -35,7 +44,7 @@ description: 编写稳定、可诊断、不卡死的 Playwright UI 自动化与�
 
 ---
 
-## 8 条硬禁令（Anti-Flake & Anti-Hang）
+## 9 条硬禁令（Anti-Flake & Anti-Hang）
 
 1. **禁止 `page.waitForTimeout(ms)` 硬等**：改用 Web-First 断言（`await expect(loc).toBeVisible()`）或 `page.waitForResponse()`。
 2. **禁止用 `waitForLoadState('networkidle')` 当 SPA 就绪条件**：轮询/心跳/埋点会让 `networkidle` 永远等超时；改等关键业务接口返回或页面核心元素出现。
@@ -43,8 +52,9 @@ description: 编写稳定、可诊断、不卡死的 Playwright UI 自动化与�
 4. **禁止把 64-bit 长整型 ID 直接当 JS `Number` 使用**：像 `2130958306322309120` 这类 18–19 位 Snowflake ID 经 `JSON.parse` 会发生精度截断；必须从原始响应文本用正则/字符串提取或 `json-bigint` 保留字符串 ID。
 5. **禁止无超时、无清理的脚本**：每个关键操作显式设置 `timeout`（如 `10_000`–`15_000ms`），设置全局 watchdog 超时，`finally` 中必须关闭 `context` 和 `browser`；重跑前必须检查并清理上一轮残留的 Playwright / 浏览器 / 临时测试进程。
 6. **禁止在 Portal 弹窗/下拉菜单内用行容器子查询**：Ant Design / Element / MUI 的 Dropdown、Popover、Tooltip、Modal 默认挂载在 `document.body`，触发后必须在全局可见浮层中定位。
-7. **禁止把未核实的脚本失败上报为产品缺陷**：定位器超时时先看诊断截图与 DOM 摘要，核对前端源码组件结构；确认为脚本问题必须先修脚本再下结论。
-8. **禁止泄露敏感凭据**：诊断包、日志、截图、上传附件一律剔除 `Authorization`、Cookie、`accessToken`、密码、`storageState.json` 原文和完整配置。
+7. **禁止凭猜测写脚本（Token / 定位器 / 接口字段一律先看源码）**：查登录 Token 必须看登录返回后的存储与请求拦截器代码；查页面元素、路由、接口字段与错误码也必须基于实际源码核实后再写脚本。
+8. **禁止把未核实的脚本失败上报为产品缺陷**：定位器超时时先看诊断截图与 DOM 摘要，核对前端源码组件结构；确认为脚本问题必须先修脚本再下结论。
+9. **禁止泄露敏感凭据**：诊断包、日志、截图、上传附件一律剔除 `Authorization`、Cookie、`accessToken`、密码、`storageState.json` 原文和完整配置。
 
 ---
 

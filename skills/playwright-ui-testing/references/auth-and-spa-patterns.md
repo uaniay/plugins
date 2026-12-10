@@ -1,13 +1,14 @@
 # 认证态自愈、长整型 ID 与测试数据隔离
 
-## 1. 先查源码再取 Token（禁止盲猜 localStorage 结构）
+## 1. 一切基于实际代码核实，严禁盲猜（登录 Token / 路由 / 接口）
 
-当脚本既要跑浏览器 UI，又要复用同一登录态调后端 API 时：
-1. **先读前端源码**（如 `axios` 请求拦截器、`storageCache` / `cacheEnum`），确认：
-   - Token 存储在 `localStorage` 还是 `cookie`；
-   - 是否经过封装（如 `{ value: { accessToken: { token: "..." } }, expire: ... }`）；
+当脚本需要复现登录、读取认证态、定位页面元素或调后端 API 时，**必须先读真实源码**：
+1. **登录与 Token 存储**：先读登录提交与回调代码（看后端返回后前端具体怎么持久化）、`storageCache` / `cacheEnum` 和 `axios` 请求拦截器，确认：
+   - Token 存储在 `localStorage`、`sessionStorage` 还是 `cookie`；
+   - 是否经过封装或加密（如 `{ value: { accessToken: { token: "..." } }, expire: ... }`）；
    - 请求头是否需要附加租户/组织头（如 `TenantId`、`X-Tenant-Id`、`Company-Id`）。
-2. **禁止硬编码猜测路径**（例如把 `.value.accessToken.token` 错写成 `.value`）。
+2. **页面与接口事实**：查页面组件源码确认真实按钮/弹窗/菜单触发逻辑，查前端 API 文件与后端 Controller/Service 确认精确的 URL、请求体必填字段与返回结构。
+3. **禁止凭猜测硬编码**（例如把 `.value.accessToken.token` 错写成 `.value`，或瞎猜接口路径、按钮文案、字段名）。
 
 ---
 

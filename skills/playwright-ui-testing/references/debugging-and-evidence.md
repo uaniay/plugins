@@ -120,8 +120,9 @@ run().catch((e) => {
 
 ---
 
-## 3. 交付证据脱敏红线
+## 3. 交付证据与截图可见性约定
 
 上传到 Paperclip 附件前必须确认：
-- **禁止上传**：`storageState.json`、完整 `appsettings*.json`、原始 HAR、含 `Authorization` / `Cookie` / `accessToken` / 密码的日志。
-- **必须配对**：关键步骤 PNG 截图 + 同一次操作的脱敏 API 请求/响应摘要 + DB 前后查询结果。
+- **截图无需打马赛克（重要）**：测试环境 UI 截图是面向人类的回归证据，页面上的业务/测试数据（如任务标题、状态、列表、弹窗、Tooltip 等）**必须保持原图清晰、对人类可见**，不要对页面截图打马赛克、模糊或涂黑（仅避免在展示明文密码/密钥的界面截图即可）。
+- **禁止上传敏感凭据文件/字段**：`storageState.json`、完整 `appsettings*.json`、原始 HAR、含 `Authorization` / `Cookie` / `accessToken` / 密码的日志必须脱敏后再上传。
+- **必须配对**：关键步骤原始清晰 PNG 截图 + 同一次操作的脱敏 API 请求/响应摘要 + DB 前后查询结果。

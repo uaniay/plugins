@@ -64,7 +64,7 @@ description: 编写稳定、可诊断、不卡死的 Playwright UI 自动化与�
 7. **禁止在 Portal 弹窗/下拉菜单内用行容器子查询**：Ant Design / Element / MUI 的 Dropdown、Popover、Tooltip、Modal 默认挂载在 `document.body`，触发后必须在全局可见浮层中定位。
 8. **禁止凭猜测写脚本（Token / 定位器 / 接口字段一律先看源码）**：查登录 Token 必须看登录返回后的存储与请求拦截器代码；查页面元素、路由、接口字段与错误码也必须基于实际源码核实后再写脚本。
 9. **禁止把未核实的脚本失败上报为产品缺陷**：定位器超时时先看诊断截图与 DOM 摘要，核对前端源码组件结构；确认为脚本问题必须先修脚本再下结论。
-10. **禁止泄露敏感凭据**：诊断包、日志、截图、上传附件一律剔除 `Authorization`、Cookie、`accessToken`、密码、`storageState.json` 原文和完整配置。
+10. **禁止泄露敏感凭据，但业务截图无需打马赛克**：日志、JSON、诊断包与上传附件一律剔除 `Authorization`、Cookie、`accessToken`、密码、`storageState.json` 原文和完整配置；**正常测试页面的回归截图无需打马赛克或涂黑**，页面上的测试/业务数据应保持清晰可见以便人工复核（仅避免在明文密码/密钥弹窗界面截图即可）。
 
 ---
 

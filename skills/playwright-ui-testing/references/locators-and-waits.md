@@ -85,6 +85,27 @@ await Promise.all([
 
 ---
 
+### F. 等待 Loading 遮罩消失 & 避免强点隐藏原生 `<input>`（防“点不到”高频坑）
+Element Plus / Ant Design 在异步加载时常覆盖半透明遮罩（`.el-loading-mask` / `.ant-spin-spinning`），且 Checkbox / Radio 的原生 `<input>` 往往是 `opacity: 0` 隐藏态，直接 `.click()` 极易超时：
+
+```js
+// 1. 关键点击前先等全局/弹窗内 Loading 遮罩消失
+async function waitUiSettled(scope, timeout = 12000) {
+  const masks = scope.locator('.el-loading-mask:visible, .ant-spin-spinning:visible');
+  if (await masks.count().catch(() => 0)) {
+    await masks.first().waitFor({ state: 'hidden', timeout }).catch(() => {});
+  }
+}
+
+// 2. 勾选 Element Plus / Ant Design 表格复选框：点可见包装壳，不硬点隐藏 input
+await waitUiSettled(dialog);
+const checkboxShell = row.locator('label.el-checkbox, .el-checkbox__inner, .ant-checkbox-wrapper').first();
+await checkboxShell.scrollIntoViewIfNeeded();
+await checkboxShell.click({ timeout: 10000 });
+```
+
+---
+
 ## 3. 等待策略速查
 
 | 场景 | 正确写法 | 禁止写法 |

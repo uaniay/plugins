@@ -36,9 +36,10 @@ description: 编写稳定、可诊断、不卡死的 Playwright UI 自动化与�
    - 复用 `storageState` 前，必须用目标页面的**真实受保护 API** 探活（返回 HTTP 200 且非登录重定向）；绝不能只看 URL 或 `ISLOGIN` 布尔标记就认为已登录。
    - 若出现 401 / `Access forbidden` / 布尔标记为 true 但 `accessToken` 为空：清空旧认证缓存，走一次完整 UI/SSO 登录并重新保存；若重登仍失败，立刻归因为认证/环境问题并停止重试。
 
-2. **Step 1 — 页面与 DOM 定位探针（DOM Probe）**
-   - 先跑一个 30 秒内的短探针脚本：导航到目标页面 → 等待关键接口响应或核心容器可见 → **截图 + 打印目标区域的可见角色/按钮/输入框/文本摘要**。
-   - 确认目标行、触发按钮、Dropdown/Modal 挂载方式后，再写正式交互脚本。
+2. **Step 1 — 入口发现与 DOM 定位探针（Entry & DOM Probe）**
+   - **先定入口再开浏览器（严禁盲点菜单）**：优先读取开发派单/交接中的入口坐标（页面路由、渲染前提如目标 Tab/数据状态、触发控件）或项目入口地图；若未提供，按 [references/entry-discovery.md](./references/entry-discovery.md) 从改动组件自底向上反查父页面 → 路由表 → `v-if`/权限/数据前提，**优先用 API 准备实体 ID 后 `page.goto` 直达目标页**（仅当 AC 明确测导航路径时才走菜单点击）。
+   - 先跑一个 15–30 秒的短探针脚本：导航到目标页面 → 等待关键接口响应或核心容器可见 → **截图（不打马赛克）+ 打印当前 URL 与目标区域的可见 Tab/按钮/输入框/链接摘要**。
+   - **先查看探针截图**，确认目标行、触发按钮、Dropdown/Modal 挂载方式与前置状态均符合预期后，再写正式交互脚本。
 
 3. **Step 2 — 精准交互 + 网络串联（Action + Network Sync）**
    - 每次关键点击/提交，必须用 `Promise.all([page.waitForResponse(...), action])` 同步捕获对应 API 请求与响应，**同时**留存 UI 截图和脱敏 API 摘要。
@@ -72,6 +73,7 @@ description: 编写稳定、可诊断、不卡死的 Playwright UI 自动化与�
 
 写脚本遇到具体问题时，按需读取同目录 `references/`：
 
+- **前端入口发现、源码自底向上反查路由/渲染前提与 15 秒入口探针**：读 [references/entry-discovery.md](./references/entry-discovery.md)
 - **定位器、Ant Design / Vue / React 浮层、表格、Tooltip 与等待模板**：读 [references/locators-and-waits.md](./references/locators-and-waits.md)
 - **SSO / IDM 登录态自愈、Token 源码核对、64-bit ID 安全处理与测试数据隔离**：读 [references/auth-and-spa-patterns.md](./references/auth-and-spa-patterns.md)
 - **防卡死脚本骨架、失败自动诊断包与根因归类表**：读 [references/debugging-and-evidence.md](./references/debugging-and-evidence.md)

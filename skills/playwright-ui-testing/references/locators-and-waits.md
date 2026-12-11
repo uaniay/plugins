@@ -106,6 +106,25 @@ await checkboxShell.click({ timeout: 10000 });
 
 ---
 
+### G. 源码 vs 运行时 DOM 常见差异排雷 & `trial` 试点击预检
+
+只读 Vue/React 模板源码仍容易踩以下 4 类“源码≠真实 DOM”差异，写脚本前必须对照探针核实：
+
+| 源码写法 | 运行时真实 DOM 常见坑 | 正确定位方式 |
+|---|---|---|
+| `{{ $t('crm.btn.delete') }}` | 源码是 i18n Key，页面实际渲染可能是中文或英文，且按钮文字可能含图标空格 | 查对应语言包 + 探针打印 `innerText`，优先用正则 `/Delete\|删除/i` 或 `data-testid` |
+| `<el-table-column fixed="right">` | Element/AntD 固定列会在主表与固定层各渲染一份 DOM（`count === 2`），直接点容易命中被隐藏的那份 | 限定 `.el-table__fixed-right` / 可见行容器，或过滤 `:visible` 确保 `count === 1` |
+| `<el-checkbox>` / `<a-radio>` / `<el-switch>` | 原生 `<input>` 被 `opacity: 0` 或 `0x0` 隐藏，点 `input` 必超时 | 点可见包装壳（`label.el-checkbox` / `.ant-checkbox-wrapper`），并用 `isChecked()` 核验结果 |
+| `<el-dropdown>` / `<a-popover>` / `<a-modal>` | 浮层挂在 `document.body` Portal，不在触发按钮父节点下 | 点击触发器后，从全局可见浮层容器（`[role="menu"]:visible` / `[role="dialog"]:visible`）定位 |
+
+**复杂点击前可用 `click({ trial: true })` 做无副作用预检**（只校验可见、稳定、未被遮挡、可接收指针事件，不真正触发提交）：
+```js
+await expect(targetBtn).toHaveCount(1, { timeout: 10000 });
+await targetBtn.click({ trial: true, timeout: 5000 }); // 预检通过再正式串联接口点击
+```
+
+---
+
 ## 3. 等待策略速查
 
 | 场景 | 正确写法 | 禁止写法 |

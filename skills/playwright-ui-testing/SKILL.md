@@ -13,12 +13,12 @@ description: 编写稳定、可诊断、不卡死的 Playwright UI 自动化与�
 
 ## 核心原则
 
-### 原则 A：一切基于实际代码核实，严禁靠猜测写脚本（强制）
+### 原则 A：源码 + 运行时 DOM 双校验，严禁靠猜测写脚本（强制）
 
-你持有完整的前后端源码，编写或修改任何 UI / API 验收脚本前，**必须先读真实代码再写，绝不靠经验或猜测**：
+你持有完整的前后端源码，编写或修改任何 UI / API 验收脚本前，**必须“先读源码、再用探针核对真实 DOM”，绝不靠经验或猜测**：
 - **登录与 Token**：查登录成功回调、状态管理与 `axios` 拦截器源码，确认 Token 返回后存在哪里（`localStorage` / `sessionStorage` / Cookie）、精确的 Key 与嵌套路径、是否加密，以及请求头需要带哪些认证/租户字段。
-- **页面路由与组件定位**：查前端页面与组件源码，确认真实路由、按钮文案/图标、`data-testid` / `aria-label`、弹窗与下拉菜单是否走 Portal 挂载、触发条件（如是否需先 hover 或满足某状态才渲染）。
-- **接口与数据结构**：查前端 API 封装和后端 Controller / Service 源码，确认精确的 URL、HTTP 方法、请求体字段（如 `scope`、`stageInfoId`、必填参数）与响应结构（如长整型 ID、错误码含义）。
+- **页面路由、组件源码与真实 DOM 差异**：先查前端页面、组件与 i18n 源码，确认真实路由、实际渲染文案（非 i18n key）、`data-testid` / `aria-label`、弹窗与下拉菜单是否走 Portal 挂载、是否存在 UI 库包装壳（如隐藏原生 `<input>`）或表格固定列双份 DOM、以及触发条件（如是否需先 hover / 切 Tab / 满足某数据状态才渲染）；再用短探针确认目标 locator 在运行时 **`count === 1` 且可见可点**（复杂点击可用 `click({ trial: true })` 预检）。
+- **接口与数据结构**：查前端 API 封装和后端 Controller / Service 源码，确认精确的 URL、HTTP 方法、请求体字段（如 `scope`、`stageInfoId`、必填参数）与响应结构（如长整型 ID、预期校验返回 `success=false` 与真实异常的区别）。
 
 ### 原则 B：先测 API 正确性，再做 UI 端到端集成（强制分层）
 
@@ -45,12 +45,14 @@ description: 编写稳定、可诊断、不卡死的 Playwright UI 自动化与�
    - 每次关键点击/提交，必须用 `Promise.all([page.waitForResponse(...), action])` 同步捕获对应 API 请求与响应，**同时**留存 UI 截图和脱敏 API 摘要。
    - 优先通过唯一测试前缀（如 `QA-<task>-<timestamp>`）搜索/过滤出目标数据，再定位操作，避免分页或列表顺序变化导致误点。
 
-4. **Step 3 — 终态核验 + 失败三步分诊（Verify & Triage）**
+4. **Step 3 — 终态核验 + 失败四类分诊与无罪推定（Verify & Triage）**
    - 成功路径：验证 UI 终态 + API 业务返回 + 数据库/查询接口结果三者一致。
-   - 失败路径：脚本 `catch` 中必须自动落盘**脱敏诊断包**（失败瞬间截图、当前 URL、console errors、4xx/5xx 网络摘要、目标容器精简 DOM/ARIA 文本），遇到“无法点击 / 操作超时”时按三步分诊，**绝不把环境或脚本问题误判成开发代码缺陷**：
-     1. **先查服务与网络（`ENV_BLOCKED`）**：本地前后端健康检查、端口存活（防 `exit 143` / `ERR_CONNECTION_REFUSED`）、401 认证态；
-     2. **再查遮罩与控件结构（`SCRIPT_ISSUE`）**：是否被 Loading 遮罩/Toast/动画挡住，或误点隐藏原生 `<input>` / Portal 浮层；此类由 QA 对照前端源码自修脚本重跑；
-     3. **最后才判开发缺陷（`CODE_FAIL`）**：必须同时证明服务健康、登录有效、真实点到可见控件且触发错误接口或源码逻辑缺陷（附 `file:line`）。
+   - 失败路径：脚本 `catch` 中必须自动落盘**脱敏诊断包**（失败瞬间截图、当前 URL、console errors、4xx/5xx 网络摘要、目标 locator 命中数 `count`/可见性/遮罩与 `elementFromPoint` 拦截节点、点击前后请求记录）。
+   - **“点不到”默认无罪推定（硬门槛）**：凡出现 `click/waitFor` 超时、找不到元素、被遮挡（`intercepts pointer events`）而根本未触发目标操作时，**默认先按 `ENV_BLOCKED` / `SCRIPT_ISSUE` / `DATA_OR_PERM` 排查，严禁直接判 `CODE_FAIL`**：
+     1. **先查服务、网络与认证（`ENV_BLOCKED`）**：本地前后端健康检查、端口存活（防 `exit 143` / `ERR_CONNECTION_REFUSED`）、401/403 登录态失效；
+     2. **再查定位器、遮罩与控件结构（`SCRIPT_ISSUE`）**：核对 `count`（`0` 还是 `>1` 双份 DOM）、是否被 Loading/Modal 遮罩挡住、是否误点隐藏原生 `<input>` / Portal 浮层或写错 i18n 文案；确认为脚本问题时，**QA 当轮对照源码与诊断包直接修改脚本并重跑（最多自修 2 次）**，超过 2 次仍卡住则如实标为 `SCRIPT_BLOCKED` 并附诊断包，绝不甩锅给开发；
+     3. **三查数据前置与账号权限（`DATA_OR_PERM`）**：核对源码 `v-if` / 权限指令 / 实体前置状态是否未满足导致按钮合理隐藏；
+     4. **最后才判开发缺陷（`CODE_FAIL`）**：必须同时证明服务健康、登录有效、前置条件满足，且通过截图 + 诊断 JSON + 前端/后端源码 `file:line` 坐实“本应渲染却未渲染、点击触发真实 JS `pageerror` 或真实错误接口行为”（注意区分预期内业务校验返回 `success=false` 与真正代码缺陷）。
 
 ---
 
@@ -64,7 +66,7 @@ description: 编写稳定、可诊断、不卡死的 Playwright UI 自动化与�
 6. **禁止无超时、无清理的脚本**：每个关键操作显式设置 `timeout`（如 `10_000`–`15_000ms`），设置全局 watchdog 超时，`finally` 中必须关闭 `context` 和 `browser`；重跑前必须检查并清理上一轮残留的 Playwright / 浏览器 / 临时测试进程。
 7. **禁止在 Portal 弹窗/下拉菜单内用行容器子查询**：Ant Design / Element / MUI 的 Dropdown、Popover、Tooltip、Modal 默认挂载在 `document.body`，触发后必须在全局可见浮层中定位。
 8. **禁止凭猜测写脚本（Token / 定位器 / 接口字段一律先看源码）**：查登录 Token 必须看登录返回后的存储与请求拦截器代码；查页面元素、路由、接口字段与错误码也必须基于实际源码核实后再写脚本。
-9. **禁止把未核实的脚本失败上报为产品缺陷**：定位器超时时先看诊断截图与 DOM 摘要，核对前端源码组件结构；确认为脚本问题必须先修脚本再下结论。
+9. **禁止把未核实的脚本/点击失败上报为产品缺陷**：`click` 或 `locator` 超时时必须先看诊断截图、`count`、`elementFromPoint` 遮挡信息并核对源码组件结构；确认为脚本问题必须当轮自修重跑（最多 2 次），修不通标 `SCRIPT_BLOCKED`，严禁未经举证直接判 `CODE_FAIL`。
 10. **禁止泄露敏感凭据，但业务截图无需打马赛克**：日志、JSON、诊断包与上传附件一律剔除 `Authorization`、Cookie、`accessToken`、密码、`storageState.json` 原文和完整配置；**正常测试页面的回归截图无需打马赛克或涂黑**，页面上的测试/业务数据应保持清晰可见以便人工复核（仅避免在明文密码/密钥弹窗界面截图即可）。
 
 ---

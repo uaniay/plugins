@@ -80,4 +80,4 @@ const data = safeJsonParsePreserveBigInt(rawText);
 - 所有新建的 Task / Company / Contact / Deal 标题都带上 `RUN_TAG`，便于：
   1. 在 UI 搜索框中精准过滤出唯一记录（避免翻页或误删他人数据）；
   2. 在 DB 查询中用 `WHERE title LIKE 'QA-CRM21-%'` 精准比对前后状态；
-  3. 跑完后可按需清理本轮测试数据。
+  3. **测试数据默认保留、无需清理**：测试完成后无需额外删除测试数据，保留在测试环境中方便人类肉眼复核（仅当用例本身验证删除功能时执行删除操作；注意仍须按规范清理残留的 Playwright / 浏览器进程）。

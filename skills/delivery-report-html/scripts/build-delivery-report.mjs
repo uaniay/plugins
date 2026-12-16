@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { renderImpactGraphs } from './render-impact-graphs.mjs';
 
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024; // 8 MB safety ceiling (< 10 MB Paperclip limit)
 const MAX_LOG_CHARS = 24_000;
@@ -236,6 +237,7 @@ function formatKB(bytes) {
 
 function buildHtml(data, baseDir, maxBytes) {
   const warnings = [];
+  const impactGraphsHtml = renderImpactGraphs(data.impactGraphs);
   const imageBudget = Math.max(1024 * 1024, maxBytes - 900 * 1024); // reserve ~900KB for markup + logs
   let usedImageBytes = 0;
 
@@ -755,6 +757,8 @@ pre.code-block{margin:0;padding:12px;background:#0f172a;color:#e2e8f0;border-rad
       <div class="grid-2">${impactHtml}</div>
     </div>
 
+    ${impactGraphsHtml}
+
     ${planHtml}
   </section>
 
@@ -817,6 +821,13 @@ pre.code-block{margin:0;padding:12px;background:#0f172a;color:#e2e8f0;border-rad
 
 <script>
 (() => {
+  document.querySelectorAll('[data-impact-target]').forEach((link) => {
+    link.addEventListener('click', () => {
+      const target = document.getElementById(link.dataset.impactTarget);
+      for (let el = target; el; el = el.parentElement) if (el.tagName === 'DETAILS') el.open = true;
+      if (target) target.scrollIntoView({block:'nearest'});
+    });
+  });
   // Tabs
   const tabs = document.querySelectorAll('.tab');
   const panels = document.querySelectorAll('.panel');

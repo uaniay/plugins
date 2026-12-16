@@ -128,3 +128,8 @@
 - **截图来源**：优先读取 `path`（本地文件）；若提供 `zipPath` + `entry` 则直接从 `.zip` 包内读取指定条目（支持无外部依赖纯 Node 解压）；也可直接传 `dataUri`。
 - **日志来源**：优先读取 `content`；否则读 `path` 或 `zipPath` + `entry`，自动执行敏感词二次脱敏与长度裁剪（单段默认上限 24 KB，保留头尾关键行）。
 - **脱敏黑名单**：脚本自动拒绝读取文件名命中 `appsettings`、`.env`、`storageState`、`secret`、`credential`、`cookie`、`.pem`、`.key` 的任何文件。
+
+
+## 3. 图谱影响分析
+
+遵循 [graph-impact-analysis.md](./graph-impact-analysis.md)。沿用 impact 字符串数组、plan.fullText 与 attentionBanner.items 显示调用链、验证状态、版本及覆盖缺口。新增 impactGraphs 按 [impact-graph-schema.md](./impact-graph-schema.md) 填写，输出离线 SVG 关系图和同源明细。

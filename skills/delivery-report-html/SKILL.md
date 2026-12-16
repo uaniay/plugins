@@ -1,19 +1,19 @@
 ---
 name: delivery-report-html
-description: 将多角色研发交付结果（需求目标、Plan、影响范围、PR 与 CI 状态、代码审查、AC 验收矩阵、UI 回归截图与脱敏日志）汇总编译为单一、自包含、可交互的 HTML 交付审阅报告。供 Leader 在 PR 交付收口阶段调用，严禁手写大段 HTML，必须通过内置渲染脚本生成并上传至根任务附件。
+description: 将多角色研发交付结果（需求目标、Plan、影响范围、PR 与 CI 状态、代码审查、AC 验收矩阵、UI 回归截图与脱敏日志）汇总编译为单一、自包含、可交互的 HTML 交付审阅报告。供 Leader 在 PR 交付收口阶段调用，严禁手写大段 HTML，必须通过内置渲染脚本生成并作为当前节点的 `delivery-report.html` 产物输出。
 ---
 
 # Delivery Report HTML（单一自包含交互式交付报告规范）
 
 ## 适用场景与核心原则
 
-当需求完成实现、静态审查、动态 QA 并已创建目标 PR，准备在根任务向人类做最终交付汇总时，使用本 Skill 生成 **唯一一份单一自包含交互式 `.html` 交付审阅报告** 并上传到根任务附件。
+当需求完成实现、静态审查、动态 QA 并已创建目标 PR，准备在根任务向人类做最终交付汇总时，使用本 Skill 生成 **唯一一份单一自包含交互式 `.html` 交付审阅报告** 并保存为当前工作区根目录的 `./delivery-report.html`（作为节点正式 HTML 产物）。
 
 ### 5 条硬约束
 1. **单一产物、绝不嵌套**：只输出 1 份独立的 `.html` 交付报告；严禁在 HTML 内嵌 PDF、严禁同时生成多套重复格式的报告。
 2. **绝不手写 HTML/CSS**：禁止靠 LLM 临时拼写数百行 HTML 代码；必须将交付数据整理为结构化 JSON，调用同目录脚本 `scripts/build-delivery-report.mjs` 渲染，保证每份报告风格、配色、交互与安全脱敏 100% 稳定一致。
 3. **只汇总最终验收版本（Final SHA）**：多轮返工时，只采集最终通过版本对应的 Plan、审查结论、QA 报告、关键 UI 截图与核心日志，禁止把历史废弃轮次的十几 MB 旧日志全量塞进报告。
-4. **严格控制体积（≤ 8 MB）与安全脱敏**：Paperclip 默认单附件上限为 10 MB；脚本自动将总报告控制在 8 MB 安全线内，自动跳过敏感配置文件（如 `appsettings*.json`、`.env*`、`storageState*.json`）并对全部文本执行凭据二次脱敏。**正常业务页面的回归截图无需打马赛克**，保持清晰对人类可见。
+4. **严格控制体积（≤ 8 MB）与安全脱敏**：为保证打开流畅与产物稳定，脚本自动将总报告控制在 8 MB 安全线内，自动跳过敏感配置文件（如 `appsettings*.json`、`.env*`、`storageState*.json`）并对全部文本执行凭据二次脱敏。**正常业务页面的回归截图无需打马赛克**，保持清晰对人类可见。
 5. **交互清晰、首屏 30 秒可审完**：默认展示顶部交付结论卡 + PR 直达入口 + 精简摘要；完整 Plan、每条 AC 的详细步骤/证据、审查明细与运行日志默认折叠（点击展开），UI 截图支持点击全屏灯箱放大。
 
 ---
@@ -21,12 +21,17 @@ description: 将多角色研发交付结果（需求目标、Plan、影响范围
 ## 标准执行步骤（4 步）
 
 ### Step 1：采集下游最终版本素材
-在根任务上下文中，通过 Paperclip API 读取最终交付链条中各子任务的最新文档与附件：
-- **需求与契约**：根任务交接文档 / 功能与入口契约表；
-- **实现与方案**：实现主任务的 `plan`、`impl-report` 及最终自检日志；
-- **独立审查**：审查子任务的最终 `review` 文档（仅取最终 SHA 对应结论与 P0/P1/P2 清单）；
-- **动态验收**：QA 子任务的最终 `test-report` 文档及最终轮证据附件（若截图/日志打包在 `.zip` 中，下载该 `.zip` 即可，渲染脚本支持直接从 `.zip` 内提取指定条目）；
-- **PR 交付**：交付子任务的 `delivery-report` 文档（PR 链接、源/目标分支、最终 SHA、CI 状态、是否存在目标分支合并冲突提示）。
+在当前 LOOP 运行工作区中，读取最终交付链条各上游节点的最新产物与证据：
+- **需求与契约**：`feature-entry-spec.md`（功能与入口契约表与 Scope Lock）；
+- **实现与方案**：`plan.md`、`impl-report.md` 及最终构建/单测日志；
+- **独立审查**：`review.md`（仅取最终 SHA 对应结论与 P0/P1/P2 清单）；
+- **动态验收**：`test-report.md` 及 `qa-evidence/` 中的最终轮截图与脱敏日志（如存在 `.zip` 证据包，渲染脚本也支持直接从 `.zip` 内提取指定条目）；
+- **PR 交付**：`delivery-report.md`（PR 链接、源/目标分支、最终 SHA、CI 状态、是否存在目标分支合并冲突提示）。
+
+### Step 1a：project-knowledge 图谱影响分析（必做）
+以各仓库 Base SHA → Final SHA 实际 diff 为起点，遵循 project-knowledge Skill，通过当前已配置的 graphify MCP 定位修改文件/类/方法节点并获取上下游调用和依赖。后端必须反向追溯到现有 API 并确认 HTTP 方法及完整路由；前端必须反向追溯到页面、路由和页面中的具体功能。两跳只是初始查询，继续到入口或明确记录未完成原因，不能只取单条最短路径。project-knowledge 是查询规范，graphify 是服务，无需引入第二套图谱。
+
+执行及回执要求见 [references/graph-impact-analysis.md](./references/graph-impact-analysis.md)。优先复用覆盖最终 diff 且带真实 MCP 回执的证据；diff 或基线变化后补查。不得仅凭文件名推测关系。无法查询、节点缺失、图谱版本未知/过期或结果截断时，继续源码分析并标注“不完整”，不能写成“无影响”。不得自行重建图谱或改服务配置。
 
 ### Step 2：组装结构化 `report-data.json`
 按 [references/schema-and-style-guide.md](./references/schema-and-style-guide.md) 的 JSON Schema 写入 `report-data.json`，确保：
@@ -43,15 +48,25 @@ node <skill-dir>/scripts/build-delivery-report.mjs \
 脚本会自动完成：
 - 从本地路径或 `.zip` 归档内读取关键 PNG/JPG/WebP 截图并转为 Base64 内嵌（确保下载后离线双击零裂图）；
 - 自动拦截敏感文件名并对全部日志与字段做二次脱敏；
-- 超长日志自动保留首尾核心摘要并保留原 Paperclip 附件链接；
+- 超长日志自动保留首尾核心摘要；
 - 校验输出文件大小（默认上限 8 MB）与 HTML 结构完整性。
 
-### Step 4：上传到根任务附件并在根任务总结中引用
-1. 通过 Paperclip 附件上传接口（`POST /api/companies/:companyId/issues/:rootIssueId/attachments`，`Content-Type: text/html`）上传 `delivery-report.html`，等待保存回执并核对非零大小与可访问链接；
-2. 在根任务最终交付评论中给出一句话结论、PR 链接、人工待办提醒以及该 **交付审阅报告 HTML 附件直达链接**，随后按收口规则将根任务标记为 `done`。
+### Step 4：核验输出产物并在交付总览中引用
+1. 确认当前工作区根目录已生成非空、≤ 8 MB 的 `./delivery-report.html`（平台会自动归档为本节点的 `delivery-report-html` 产物）；
+2. 在 `delivery-summary.md` 中给出一句话交付结论、PR 直达链接、保留测试数据、人工待办提醒以及 `delivery-report.html` 查阅说明，随后提交 `pass` 完成收口。
 
 ---
 
 ## 视觉风格与数据 Schema 参考
 
 详见 [references/schema-and-style-guide.md](./references/schema-and-style-guide.md)。
+
+## 图谱结果写入与核验
+
+将实际修改、直接潜在影响和间接潜在影响分类写入现有 impact.backend/database/frontend/adjacent 字符串数组，含调用链、代码位置、影响原因与回归验证状态。在 plan.fullText 保留原 Plan 并追加图谱版本、查询回执和关系证据；覆盖不足时保留原待办并追加 attentionBanner.items。关系已核实不等于回归通过。交付前检查这些内容已实际显示在 HTML 中。必须按 references/impact-graph-schema.md 填写 impactGraphs；脚本生成内嵌 SVG 与同源明细，点击节点查看证据，离线可用，不依赖 CDN。
+
+## SVG 影响图与脚本核验
+
+读取 [references/impact-graph-schema.md](./references/impact-graph-schema.md)。后端图覆盖 API → 方法调用链 → 修改方法，前端图覆盖页面 → 具体功能 → 组件使用链 → 修改组件。所有图谱关系由真实查询回执支持，源码补证保留位置及说明；不能用示例节点冒充真实结果。分析反向追溯，图中箭头保留真实调用/使用方向。检查接口实现和 DI、组件实际渲染及 props 条件，分别描述潜在影响与最终回归验证。
+
+每个修改点均应有入口路径或覆盖缺口；无路径不等于无影响。图谱版本未知/不匹配时必须标 partial。追溯完成仅表示声明范围的静态追溯完成，不代表测试通过。超出展示预算时生成有依据的精简子图并明示省略，不能静默截断。修改脚本后运行 node <skill-dir>/scripts/test-impact-graphs.mjs。

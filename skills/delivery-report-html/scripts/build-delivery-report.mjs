@@ -3,12 +3,13 @@
  * build-delivery-report.mjs
  * Zero-dependency single-file interactive HTML delivery report builder.
  *
- * Features:
- * - Pure-Node ZIP entry reader (no external packages or unzip binary required)
- * - Sensitive filename blocklist + secondary credential redaction
- * - Size budget protection (default 8 MB, safely under Paperclip's 10 MB attachment limit)
- * - Clean light-mode engineering dashboard: sticky header, 4 tabs, collapsible <details>,
- *   AC filter/search, full-screen screenshot lightbox, searchable logs
+ * Design principles:
+ * - Visual-first & summary-only overview + tabs: KPI summary, featured screenshots,
+ *   interactive SVG impact graphs, compact 1-line rows across AC / Review / Logs
+ * - All verbose text, full Plan, AC steps/evidence, review findings, logs & graph details
+ *   live in a unified Right Slide-Over Detail Drawer (or collapsed <details>)
+ * - Zero Base64 image duplication: each embedded image is stored once and hydrated by reference
+ * - Pure-Node ZIP entry reader, sensitive filename blocklist, credential redaction, <= 8 MB budget
  */
 
 import fs from 'node:fs';
@@ -16,7 +17,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { renderImpactGraphs } from './render-impact-graphs.mjs';
 
-const DEFAULT_MAX_BYTES = 8 * 1024 * 1024; // 8 MB safety ceiling (< 10 MB Paperclip limit)
+const DEFAULT_MAX_BYTES = 8 * 1024 * 1024; // 8 MB safety ceiling (< 10 MB attachment limit)
 const MAX_LOG_CHARS = 24_000;
 
 const BLOCKED_FILENAME_RE = /(?:^|[\\/])(?:\.env(?:\.|$)|appsettings[^\\/]*\.json$|storage[-_]?state[^\\/]*\.json$|.*(?:secret|credential|cookie|private[-_]?key|id_rsa).*|\S+\.(?:pem|key|pfx|p12))$/i;
@@ -44,6 +45,7 @@ function redactText(input) {
   return String(input ?? '')
     .replace(/(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}/gi, '$1***')
     .replace(/(Basic\s+)[A-Za-z0-9._\-+/=]{8,}/gi, '$1***')
+    .replace(/\bafp_[A-Za-z0-9_-]+/g, '***')
     .replace(/\b(xox[baprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|ghp_[A-Za-z0-9]{20,}|ATATT[A-Za-z0-9_\-=]{15,})\b/g, '***')
     .replace(/(__Secure-paperclip[^\s;,"']+=)[^\s;,"']+/gi, '$1***')
     .replace(/("?(?:password|passwd|pwd|token|accessToken|refreshToken|apiKey|api_key|authorization|cookie|secret|signingSecret|clientSecret|connectionString)"?\s*[:=]\s*"?)[^",;\r\n}]+/gi, '$1***');
@@ -56,6 +58,15 @@ function escapeHtml(value) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function safeJsonForScript(obj) {
+  return JSON.stringify(obj)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 function safeUrl(url) {
@@ -78,6 +89,13 @@ function truncateLog(text, maxChars = MAX_LOG_CHARS) {
   };
 }
 
+function shortLocation(loc) {
+  const s = String(loc || '').trim();
+  if (!s) return '';
+  const parts = s.replace(/\\/g, '/').split('/');
+  return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : s;
+}
+
 // ---------- Pure-Node ZIP Central Directory Reader ----------
 const zipCache = new Map();
 
@@ -86,7 +104,6 @@ function loadZipIndex(zipFilePath) {
   if (zipCache.has(resolved)) return zipCache.get(resolved);
   const buf = fs.readFileSync(resolved);
 
-  // Locate End of Central Directory (EOCD) signature 0x06054b50
   const minPos = Math.max(0, buf.length - 65557);
   let eocdPos = -1;
   for (let p = buf.length - 22; p >= minPos; p--) {
@@ -135,7 +152,6 @@ function readZipEntry(zipFilePath, entryName) {
   const normalized = String(entryName || '').replace(/\\/g, '/').replace(/^\.\//, '');
   let meta = entries.get(normalized);
   if (!meta) {
-    // Allow suffix match if caller omitted top-level folder
     for (const [k, v] of entries.entries()) {
       if (k === normalized || k.endsWith(`/${normalized}`)) {
         meta = v;
@@ -182,7 +198,7 @@ function badge(label, status) {
 
 function resolveBinaryAsset(item, baseDir) {
   if (item.dataUri && String(item.dataUri).startsWith('data:image/')) {
-    return { dataUri: item.dataUri, bytes: Buffer.byteLength(item.dataUri, 'utf8') };
+    return { dataUri: item.dataUri, bytes: Buffer.byteLength(item.dataUri, 'utf8'), rawBytes: Math.round(item.dataUri.length * 0.75) };
   }
   const checkName = item.entry || item.path || item.title || '';
   if (isBlockedFilename(checkName)) {
@@ -238,7 +254,8 @@ function formatKB(bytes) {
 function buildHtml(data, baseDir, maxBytes) {
   const warnings = [];
   const impactGraphsHtml = renderImpactGraphs(data.impactGraphs);
-  const imageBudget = Math.max(1024 * 1024, maxBytes - 900 * 1024); // reserve ~900KB for markup + logs
+  const impactGraphCount = Array.isArray(data.impactGraphs) ? data.impactGraphs.length : 0;
+  const imageBudget = Math.max(1024 * 1024, maxBytes - 900 * 1024);
   let usedImageBytes = 0;
 
   // 1. Resolve screenshots within budget
@@ -267,7 +284,7 @@ function buildHtml(data, baseDir, maxBytes) {
       id,
       group: raw.group || '回归截图',
       title: raw.title || id,
-      caption: raw.caption || '',
+      caption: redactText(raw.caption || ''),
       route: raw.route || '',
       dataUri: embedded ? embedded.dataUri : null,
       rawBytes: embedded?.rawBytes || 0,
@@ -277,6 +294,7 @@ function buildHtml(data, baseDir, maxBytes) {
     screenshots.push(item);
     screenshotMap.set(id, item);
   }
+  const embeddedShots = screenshots.filter((s) => s.dataUri);
 
   // 2. Resolve logs
   const logs = (data.logs || []).map((raw, idx) => {
@@ -298,160 +316,327 @@ function buildHtml(data, baseDir, maxBytes) {
   const acPass = acList.filter((a) => statusClass(a.qaStatus) === 'ok').length;
   const acWarn = acList.filter((a) => statusClass(a.qaStatus) === 'warn').length;
   const acFail = acList.filter((a) => statusClass(a.qaStatus) === 'err').length;
+  const acTotal = acList.length;
+  const acPctPass = acTotal ? Math.round((acPass / acTotal) * 100) : 0;
+  const acPctWarn = acTotal ? Math.round((acWarn / acTotal) * 100) : 0;
+  const acPctFail = acTotal ? Math.max(0, 100 - acPctPass - acPctWarn) : 0;
+
   const prs = data.pullRequests || [];
   const findings = data.reviewFindings || [];
   const p01Count = findings.filter((f) => ['P0', 'P1'].includes(String(f.severity || '').toUpperCase())).length;
   const p2Count = findings.length - p01Count;
 
-  // 4. Render sections
-  const prButtonsHtml = prs
-    .map((pr) => {
-      const url = safeUrl(pr.prUrl);
-      const label = `${pr.repo || 'Repo'} ${pr.prLabel || 'PR'}`;
-      return url
-        ? `<a class="btn btn-primary" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)} ↗</a>`
-        : `<span class="badge badge-info">${escapeHtml(label)}</span>`;
-    })
-    .join('');
+  // Collector for inert <template id="tpl-..."> drawer payloads
+  const drawerTemplates = [];
+  function registerDrawer(id, bodyHtml) {
+    drawerTemplates.push(`<template id="tpl-${escapeHtml(id)}">${bodyHtml}</template>`);
+  }
 
-  const metaHtml = (data.meta || [])
-    .map((m) => `<span class="meta-chip"><strong>${escapeHtml(m.label)}</strong> ${escapeHtml(m.value)}</span>`)
-    .join('');
-
-  const attention = data.attentionBanner;
-  const attentionHtml =
-    attention && Array.isArray(attention.items) && attention.items.length > 0
-      ? `<section class="banner banner-${statusClass(attention.level || 'warn')}">
-          <div class="banner-title">${escapeHtml(attention.title || '待人工关注事项')}</div>
-          <ul>${attention.items.map((it) => `<li>${escapeHtml(redactText(it))}</li>`).join('')}</ul>
-        </section>`
-      : '';
-
-  const prCardsHtml = prs
-    .map((pr) => {
-      const shaShort = String(pr.headSha || '').slice(0, 12);
-      const url = safeUrl(pr.prUrl);
-      return `<div class="pr-card">
-        <div class="pr-card-head">
-          <div>
-            <div class="pr-repo">${escapeHtml(pr.repo || 'Repository')}</div>
-            <div class="pr-branch mono">${escapeHtml(pr.branch || '-')} → ${escapeHtml(pr.targetBranch || '-')}</div>
-          </div>
-          <div class="pr-badges">
-            ${badge(pr.status || 'OPEN', pr.status || 'OPEN')}
-            ${pr.ciStatus ? badge(`CI: ${pr.ciStatus}`, pr.ciStatus) : ''}
-          </div>
-        </div>
-        <div class="pr-meta">
-          <span>基线: <code class="mono">${escapeHtml(pr.baseBranch || '-')}</code></span>
-          <span>HEAD: <code class="mono copyable" data-copy="${escapeHtml(pr.headSha || '')}" title="点击复制完整 SHA">${escapeHtml(shaShort || '-')}</code></span>
-          ${url ? `<a class="link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(pr.prLabel || '查看 PR')} ↗</a>` : ''}
-        </div>
-        ${pr.conflictNote ? `<div class="pr-note">${escapeHtml(pr.conflictNote)}</div>` : ''}
-      </div>`;
-    })
-    .join('');
-
-  const scope = data.scope || {};
   const renderList = (arr, emptyText) =>
     arr && arr.length
       ? `<ul class="clean-list">${arr.map((x) => `<li>${escapeHtml(redactText(x))}</li>`).join('')}</ul>`
       : `<div class="muted">${escapeHtml(emptyText)}</div>`;
 
-  const impact = data.impact || {};
-  const impactCols = [
-    { title: '后端服务与 API', items: impact.backend, empty: '无后端改动' },
-    { title: '数据库与迁移', items: impact.database, empty: '无数据库结构改动' },
-    { title: '前端页面与交互入口', items: impact.frontend, empty: '无前端改动' },
-    { title: '相邻模块与回归面', items: impact.adjacent, empty: '无额外相邻模块影响' },
-  ];
-
-  const impactHtml = impactCols
-    .map(
-      (c) => `<div class="subcard">
-        <h4>${escapeHtml(c.title)}</h4>
-        ${renderList(c.items, c.empty)}
-      </div>`
-    )
+  // 4. Header & Attention / Brief Drawer
+  const prButtonsHtml = prs
+    .map((pr) => {
+      const url = safeUrl(pr.prUrl);
+      const label = `${pr.repo || 'Repo'} ${pr.prLabel || 'PR'}`;
+      return url
+        ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)} ↗</a>`
+        : `<span class="badge badge-info">${escapeHtml(label)}</span>`;
+    })
     .join('');
 
-  const plan = data.plan || {};
-  const planHtml = `<div class="card">
-    <div class="card-head"><h3>Plan 摘要与完整方案</h3></div>
-    ${renderList(plan.summaryBullets, '暂无摘要条目')}
+  const metaList = data.meta || [];
+  const firstMeta = metaList[0];
+  const attention = data.attentionBanner;
+  const attentionItems = attention && Array.isArray(attention.items) ? attention.items.filter(Boolean) : [];
+  const attentionLevel = statusClass(attention?.level || 'warn');
+
+  registerDrawer(
+    'brief',
+    `<div class="drawer-section">
+      <div class="drawer-kv-row">
+        ${badge(data.verdict || 'PASS', data.verdict || 'PASS')}
+        <span class="muted">生成时间：${escapeHtml(data.generatedAt || new Date().toISOString())}</span>
+      </div>
+      ${data.verdictNote ? `<p class="drawer-lead">${escapeHtml(redactText(data.verdictNote))}</p>` : ''}
+      ${data.subtitle ? `<p class="drawer-text">${escapeHtml(redactText(data.subtitle))}</p>` : ''}
+    </div>
     ${
-      plan.fullText
-        ? `<details class="fold" style="margin-top:12px;">
-            <summary>展开完整 Plan 原文（点击查看细节）</summary>
-            <pre class="code-block">${escapeHtml(redactText(plan.fullText))}</pre>
-          </details>`
+      metaList.length
+        ? `<div class="drawer-section">
+            <h4 class="drawer-subh">交付元信息</h4>
+            <div class="meta-row">${metaList.map((m) => `<span class="meta-chip"><strong>${escapeHtml(m.label)}</strong> ${escapeHtml(m.value)}</span>`).join('')}</div>
+          </div>`
         : ''
     }
+    ${
+      attentionItems.length
+        ? `<div class="drawer-section">
+            <h4 class="drawer-subh">${escapeHtml(attention?.title || '待人工关注事项')} (${attentionItems.length})</h4>
+            <div class="banner banner-${attentionLevel}" style="margin:0;">
+              <ul>${attentionItems.map((it) => `<li>${escapeHtml(redactText(it))}</li>`).join('')}</ul>
+            </div>
+          </div>`
+        : ''
+    }`
+  );
+
+  const briefTriggerHtml = attentionItems.length
+    ? `<button type="button" class="btn btn-sm btn-warn" data-drawer="brief" data-drawer-title="交付概况与待办提醒" data-drawer-tag="概况">⚠ 待处理 (${attentionItems.length})</button>`
+    : `<button type="button" class="btn btn-sm" data-drawer="brief" data-drawer-title="交付概况" data-drawer-tag="概况">概况</button>`;
+
+  const alertStripHtml = attentionItems.length
+    ? `<div class="alert-strip alert-${attentionLevel}">
+        <span class="alert-strip-badge">${escapeHtml(attention?.title || '待关注')}</span>
+        <span class="alert-strip-text">${escapeHtml(redactText(attentionItems[0]))}${attentionItems.length > 1 ? `（共 ${attentionItems.length} 项）` : ''}</span>
+        <button type="button" class="alert-strip-btn" data-drawer="brief" data-drawer-title="交付概况与待办提醒" data-drawer-tag="提醒">查看详情 →</button>
+      </div>`
+    : '';
+
+  // 5. Overview: Featured screenshots strip (max 6 visual tiles on first screen)
+  const featuredShots = embeddedShots.slice(0, 6);
+  const featuredShotsHtml = featuredShots.length
+    ? `<div class="card">
+        <div class="card-head">
+          <div class="head-left">
+            <h3>UI 回归关键截图</h3>
+            <span class="chip">精选 ${featuredShots.length} / ${embeddedShots.length} 张</span>
+          </div>
+          <button type="button" class="btn btn-sm" data-goto-tab="shots">查看全部截图 (${screenshots.length}) →</button>
+        </div>
+        <div class="featured-grid">
+          ${featuredShots
+            .map(
+              (s) => `<figure class="shot-tile" data-lightbox="${escapeHtml(s.id)}">
+                <div class="shot-img-wrap"><img data-shot-ref="${escapeHtml(s.id)}" alt="${escapeHtml(s.title)}" loading="lazy" /></div>
+                <figcaption><span class="shot-tile-title">${escapeHtml(s.title)}</span><span class="shot-zoom-icon" aria-hidden="true">⤢</span></figcaption>
+              </figure>`
+            )
+            .join('')}
+        </div>
+      </div>`
+    : '';
+
+  // 6. Overview: Compact PR cards + PR detail drawers
+  const prCardsHtml = prs
+    .map((pr, idx) => {
+      const shaShort = String(pr.headSha || '').slice(0, 10);
+      const url = safeUrl(pr.prUrl);
+      const drawerId = `pr-${idx}`;
+      registerDrawer(
+        drawerId,
+        `<div class="drawer-section">
+          <div class="drawer-kv-row">
+            ${badge(pr.status || 'OPEN', pr.status || 'OPEN')}
+            ${pr.ciStatus ? badge(`CI: ${pr.ciStatus}`, pr.ciStatus) : ''}
+            ${url ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(pr.prLabel || '打开 PR')} ↗</a>` : ''}
+          </div>
+          <div class="kv-grid" style="margin-top:12px;">
+            <div><span class="kv-k">仓库</span><div class="kv-v">${escapeHtml(pr.repo || '-')}</div></div>
+            <div><span class="kv-k">分支方向</span><div class="kv-v mono">${escapeHtml(pr.branch || '-')} → ${escapeHtml(pr.targetBranch || '-')}</div></div>
+            <div><span class="kv-k">开发基线</span><div class="kv-v mono">${escapeHtml(pr.baseBranch || '-')}</div></div>
+            <div><span class="kv-k">HEAD SHA</span><div class="kv-v mono"><span class="copyable" data-copy="${escapeHtml(pr.headSha || '')}" title="点击复制">${escapeHtml(pr.headSha || '-')}</span></div></div>
+          </div>
+          ${pr.conflictNote ? `<div class="pr-note" style="margin-top:12px;">${escapeHtml(redactText(pr.conflictNote))}</div>` : ''}
+        </div>`
+      );
+      return `<div class="pr-card">
+        <div class="pr-card-head">
+          <div class="pr-title-col">
+            <div class="pr-repo">${escapeHtml(pr.repo || 'Repository')}</div>
+            <div class="pr-branch mono" title="${escapeHtml(`${pr.branch || '-'} → ${pr.targetBranch || '-'}`)}">${escapeHtml(pr.branch || '-')} → ${escapeHtml(pr.targetBranch || '-')}</div>
+          </div>
+          <div class="pr-badges">
+            ${badge(pr.status || 'OPEN', pr.status || 'OPEN')}
+            ${pr.ciStatus ? badge(`CI: ${pr.ciStatus}`, pr.ciStatus) : ''}
+            ${pr.conflictNote ? '<span class="badge badge-warn">有冲突</span>' : ''}
+          </div>
+        </div>
+        <div class="pr-foot">
+          <span class="muted mono">SHA ${escapeHtml(shaShort || '-')}</span>
+          <div class="pr-foot-actions">
+            ${url ? `<a class="link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(pr.prLabel || 'PR')} ↗</a>` : ''}
+            <button type="button" class="link-btn" data-drawer="${drawerId}" data-drawer-title="${escapeHtml(`${pr.repo || 'Repository'} · ${pr.prLabel || 'PR 详情'}`)}" data-drawer-tag="PR">详情 →</button>
+          </div>
+        </div>
+      </div>`;
+    })
+    .join('');
+
+  // 7. Overview: 3 Summary Entry Cards (Scope / Impact / Plan) -> Full content in Drawer
+  const scope = data.scope || {};
+  const scopeGoals = scope.goals || [];
+  const scopeNonGoals = scope.nonGoals || [];
+  const scopeFollowUps = scope.followUps || [];
+  registerDrawer(
+    'scope',
+    `<div class="drawer-section"><h4 class="drawer-subh">核心目标 (${scopeGoals.length})</h4>${renderList(scopeGoals, '未填写')}</div>
+     <div class="drawer-section"><h4 class="drawer-subh">明确非目标 / 范围外 (${scopeNonGoals.length})</h4>${renderList(scopeNonGoals, '无')}</div>
+     ${scopeFollowUps.length ? `<div class="drawer-section"><h4 class="drawer-subh">后续建议 Follow-up / P2 (${scopeFollowUps.length})</h4>${renderList(scopeFollowUps, '无')}</div>` : ''}`
+  );
+
+  const impact = data.impact || {};
+  const impactCols = [
+    { key: '后端', title: '后端服务与 API', items: impact.backend || [], empty: '无后端改动' },
+    { key: 'DB', title: '数据库与迁移', items: impact.database || [], empty: '无数据库结构改动' },
+    { key: '前端', title: '前端页面与交互入口', items: impact.frontend || [], empty: '无前端改动' },
+    { key: '相邻', title: '相邻模块与回归面', items: impact.adjacent || [], empty: '无额外相邻模块影响' },
+  ];
+  const impactPreviewItems = impactCols.flatMap((c) => c.items.slice(0, 1).map((txt) => `[${c.key}] ${txt}`)).slice(0, 2);
+  registerDrawer(
+    'impact',
+    impactCols
+      .map(
+        (c) => `<div class="drawer-section"><h4 class="drawer-subh">${escapeHtml(c.title)} (${c.items.length})</h4>${renderList(c.items, c.empty)}</div>`
+      )
+      .join('')
+  );
+
+  const plan = data.plan || {};
+  const planBullets = plan.summaryBullets || [];
+  const planFullClean = plan.fullText ? redactText(plan.fullText) : '';
+  registerDrawer(
+    'plan',
+    `<div class="drawer-section"><h4 class="drawer-subh">核心实施要点 (${planBullets.length})</h4>${renderList(planBullets, '暂无摘要条目')}</div>
+     ${
+       planFullClean
+         ? `<div class="drawer-section">
+              <div class="drawer-subh-row">
+                <h4 class="drawer-subh" style="margin:0;">完整实施方案原文</h4>
+                <button type="button" class="btn btn-sm copy-block-btn">复制全文</button>
+              </div>
+              <pre class="code-block code-block-tall">${escapeHtml(planFullClean)}</pre>
+            </div>`
+         : ''
+     }`
+  );
+
+  function renderPreviewBullets(items, fallback) {
+    const sliced = (items || []).filter(Boolean).slice(0, 2);
+    if (!sliced.length) return `<div class="muted preview-empty">${escapeHtml(fallback)}</div>`;
+    return `<ul class="preview-list">${sliced.map((x) => `<li>${escapeHtml(redactText(x))}</li>`).join('')}</ul>`;
+  }
+
+  const summaryCardsHtml = `<div class="summary-cards-grid">
+    <div class="summary-card" data-drawer="scope" data-drawer-title="需求目标与范围边界（Scope Lock）" data-drawer-tag="Scope">
+      <div class="summary-card-head">
+        <h4>需求范围</h4>
+        <span class="link-btn">详情 →</span>
+      </div>
+      <div class="summary-chips">
+        <span class="chip">目标 ${scopeGoals.length}</span>
+        <span class="chip">非目标 ${scopeNonGoals.length}</span>
+        ${scopeFollowUps.length ? `<span class="chip">后续 ${scopeFollowUps.length}</span>` : ''}
+      </div>
+      ${renderPreviewBullets(scopeGoals, '未填写范围目标')}
+    </div>
+    <div class="summary-card" data-drawer="impact" data-drawer-title="系统影响范围" data-drawer-tag="Impact">
+      <div class="summary-card-head">
+        <h4>系统影响</h4>
+        <span class="link-btn">详情 →</span>
+      </div>
+      <div class="summary-chips">
+        ${impactCols.map((c) => `<span class="chip">${escapeHtml(c.key)} ${c.items.length}</span>`).join('')}
+      </div>
+      ${renderPreviewBullets(impactPreviewItems, '无显式系统影响条目')}
+    </div>
+    <div class="summary-card" data-drawer="plan" data-drawer-title="实施方案（Plan）" data-drawer-tag="Plan">
+      <div class="summary-card-head">
+        <h4>实施方案</h4>
+        <span class="link-btn">${planFullClean ? '完整 Plan →' : '详情 →'}</span>
+      </div>
+      <div class="summary-chips">
+        <span class="chip">要点 ${planBullets.length}</span>
+        ${planFullClean ? `<span class="chip">原文 ${formatKB(Buffer.byteLength(planFullClean, 'utf8'))}</span>` : ''}
+      </div>
+      ${renderPreviewBullets(planBullets, '暂无 Plan 摘要')}
+    </div>
   </div>`;
 
-  // Tab 2: AC Matrix (accordion rows)
+  // 8. Tab 2: AC Matrix (compact 1-line rows + inline mini thumbnails + slide-over detail drawer)
   const acRowsHtml = acList
     .map((ac, idx) => {
-      const linkedShots = (ac.screenshotIds || [])
-        .map((sid) => screenshotMap.get(sid))
-        .filter(Boolean);
+      const acId = ac.id || `AC-${idx + 1}`;
+      const drawerId = `ac-${idx}`;
+      const linkedShots = (ac.screenshotIds || []).map((sid) => screenshotMap.get(sid)).filter(Boolean);
       const qClass = statusClass(ac.qaStatus);
-      const searchText = [ac.id, ac.feature, ac.entry, ac.preconditions, ac.expected, ac.actual, ac.qaStatus]
+      const searchText = [acId, ac.feature, ac.entry, ac.preconditions, ac.expected, ac.actual, ac.qaStatus]
         .join(' ')
         .toLowerCase();
-      const thumbHtml = linkedShots.length
-        ? `<div class="mini-gallery">${linkedShots
-            .map((s) =>
-              s.dataUri
-                ? `<figure class="mini-shot" data-lightbox="${escapeHtml(s.id)}">
-                    <img src="${s.dataUri}" alt="${escapeHtml(s.title)}" loading="lazy" />
-                    <figcaption>${escapeHtml(s.title)}</figcaption>
-                  </figure>`
-                : `<div class="muted">截图未内嵌：${escapeHtml(s.title)}（${escapeHtml(s.skippedReason || '')}）</div>`
-            )
-            .join('')}</div>`
+
+      const inlineThumbs = linkedShots
+        .filter((s) => s.dataUri)
+        .slice(0, 3)
+        .map(
+          (s) => `<button type="button" class="row-thumb" data-lightbox="${escapeHtml(s.id)}" title="点击放大：${escapeHtml(s.title)}"><img data-shot-ref="${escapeHtml(s.id)}" alt="${escapeHtml(s.title)}" loading="lazy" /></button>`
+        )
+        .join('');
+      const extraShots = linkedShots.filter((s) => s.dataUri).length - 3;
+
+      const drawerShotsHtml = linkedShots.length
+        ? `<div class="drawer-section">
+            <h4 class="drawer-subh">关联 UI 截图 (${linkedShots.length})</h4>
+            <div class="drawer-shot-grid">${linkedShots
+              .map((s) =>
+                s.dataUri
+                  ? `<figure class="shot-tile" data-lightbox="${escapeHtml(s.id)}">
+                      <div class="shot-img-wrap"><img data-shot-ref="${escapeHtml(s.id)}" alt="${escapeHtml(s.title)}" /></div>
+                      <figcaption><span class="shot-tile-title">${escapeHtml(s.title)}</span><span class="shot-zoom-icon" aria-hidden="true">⤢</span></figcaption>
+                    </figure>`
+                  : `<div class="muted">截图未内嵌：${escapeHtml(s.title)}（${escapeHtml(s.skippedReason || '')}）</div>`
+              )
+              .join('')}</div>
+          </div>`
         : '';
 
-      return `<details class="ac-item" data-status="${escapeHtml(qClass)}" data-search="${escapeHtml(searchText)}">
-        <summary class="ac-summary">
-          <span class="ac-id mono">${escapeHtml(ac.id || `AC-${idx + 1}`)}</span>
-          <span class="ac-main">
-            <span class="ac-feature">${escapeHtml(ac.feature || '')}</span>
-            ${ac.entry ? `<span class="ac-entry mono">${escapeHtml(ac.entry)}</span>` : ''}
-          </span>
-          <span class="ac-badges">
-            ${ac.reviewStatus ? badge(`审: ${ac.reviewStatus}`, ac.reviewStatus) : ''}
-            ${badge(`测: ${ac.qaStatus || 'N/A'}`, ac.qaStatus || 'N/A')}
-            ${linkedShots.length ? `<span class="chip">${linkedShots.length} 图</span>` : ''}
-          </span>
-        </summary>
-        <div class="ac-body">
-          <div class="kv-grid">
+      const acAttachUrl = safeUrl(ac.attachmentUrl);
+      registerDrawer(
+        drawerId,
+        `<div class="drawer-section">
+          <div class="drawer-kv-row">
+            ${ac.reviewStatus ? badge(`审查: ${ac.reviewStatus}`, ac.reviewStatus) : ''}
+            ${badge(`动态 QA: ${ac.qaStatus || 'N/A'}`, ac.qaStatus || 'N/A')}
+            ${acAttachUrl ? `<a class="link" href="${escapeHtml(acAttachUrl)}" target="_blank" rel="noopener noreferrer">原始证据附件 ↗</a>` : ''}
+          </div>
+          ${ac.entry ? `<div class="drawer-entry-box"><span class="kv-k">验证入口</span><code class="mono copyable" data-copy="${escapeHtml(ac.entry)}" title="点击复制">${escapeHtml(ac.entry)}</code></div>` : ''}
+          <div class="kv-grid" style="margin-top:12px;">
             ${ac.preconditions ? `<div><span class="kv-k">前置条件</span><div class="kv-v">${escapeHtml(redactText(ac.preconditions))}</div></div>` : ''}
             ${ac.steps ? `<div><span class="kv-k">执行操作</span><div class="kv-v">${escapeHtml(redactText(ac.steps))}</div></div>` : ''}
             ${ac.expected ? `<div><span class="kv-k">预期结果</span><div class="kv-v">${escapeHtml(redactText(ac.expected))}</div></div>` : ''}
             ${ac.actual ? `<div><span class="kv-k">实际观察</span><div class="kv-v">${escapeHtml(redactText(ac.actual))}</div></div>` : ''}
           </div>
-          ${thumbHtml}
-          ${
-            ac.evidenceSnippet
-              ? `<details class="fold fold-nested">
-                  <summary>查看同操作 API / DB 证据摘要</summary>
-                  <pre class="code-block">${escapeHtml(redactText(ac.evidenceSnippet))}</pre>
-                </details>`
-              : ''
-          }
-          ${
-            safeUrl(ac.attachmentUrl)
-              ? `<div style="margin-top:8px;"><a class="link" href="${escapeHtml(safeUrl(ac.attachmentUrl))}" target="_blank" rel="noopener noreferrer">查看原始证据附件 ↗</a></div>`
-              : ''
-          }
         </div>
-      </details>`;
+        ${drawerShotsHtml}
+        ${
+          ac.evidenceSnippet
+            ? `<div class="drawer-section">
+                <div class="drawer-subh-row">
+                  <h4 class="drawer-subh" style="margin:0;">API / DB 证据摘要</h4>
+                  <button type="button" class="btn btn-sm copy-block-btn">复制</button>
+                </div>
+                <pre class="code-block">${escapeHtml(redactText(ac.evidenceSnippet))}</pre>
+              </div>`
+            : ''
+        }`
+      );
+
+      return `<div class="list-row ac-row" data-status="${escapeHtml(qClass)}" data-search="${escapeHtml(searchText)}" data-drawer="${drawerId}" data-drawer-group="ac" data-drawer-title="${escapeHtml(`${acId} · ${ac.feature || ''}`)}" data-drawer-tag="${escapeHtml(acId)}">
+        <span class="row-id mono">${escapeHtml(acId)}</span>
+        <span class="row-title" title="${escapeHtml(ac.feature || '')}">${escapeHtml(ac.feature || '')}</span>
+        <span class="row-right">
+          ${inlineThumbs ? `<span class="row-thumbs">${inlineThumbs}${extraShots > 0 ? `<span class="chip">+${extraShots}</span>` : ''}</span>` : ''}
+          ${ac.reviewStatus ? badge(`审:${ac.reviewStatus}`, ac.reviewStatus) : ''}
+          ${badge(`测:${ac.qaStatus || 'N/A'}`, ac.qaStatus || 'N/A')}
+          <span class="row-chevron">详情 →</span>
+        </span>
+      </div>`;
     })
     .join('');
 
-  // Tab 3: Screenshots grouped
+  // 9. Tab 3: Screenshots pure visual gallery (canonical single copy of Base64 src)
   const groupOrder = [];
   const groupMap = new Map();
   for (const s of screenshots) {
@@ -468,73 +653,108 @@ function buildHtml(data, baseDir, maxBytes) {
             .get(g)
             .map((s) => {
               if (!s.dataUri) {
-                return `<div class="shot-card shot-missing">
-                  <div class="shot-title">${escapeHtml(s.title)}</div>
-                  <div class="muted">${escapeHtml(s.skippedReason || '无图像数据')}</div>
-                  ${s.attachmentUrl ? `<a class="link" href="${escapeHtml(s.attachmentUrl)}" target="_blank" rel="noopener noreferrer">打开原附件 ↗</a>` : ''}
+                return `<div class="shot-tile shot-missing">
+                  <div class="shot-tile-title">${escapeHtml(s.title)}</div>
+                  <div class="muted" style="font-size:12px;margin-top:4px;">${escapeHtml(s.skippedReason || '无图像数据')}</div>
+                  ${s.attachmentUrl ? `<a class="link" style="font-size:12px;margin-top:6px;display:inline-block;" href="${escapeHtml(s.attachmentUrl)}" target="_blank" rel="noopener noreferrer">打开原附件 ↗</a>` : ''}
                 </div>`;
               }
-              return `<figure class="shot-card" data-lightbox="${escapeHtml(s.id)}">
-                <div class="shot-img-wrap"><img src="${s.dataUri}" alt="${escapeHtml(s.title)}" loading="lazy" /></div>
+              return `<figure class="shot-tile" data-lightbox="${escapeHtml(s.id)}">
+                <div class="shot-img-wrap"><img data-shot-id="${escapeHtml(s.id)}" src="${s.dataUri}" alt="${escapeHtml(s.title)}" loading="lazy" /></div>
                 <figcaption>
-                  <div class="shot-title">${escapeHtml(s.title)}</div>
-                  ${s.caption ? `<div class="shot-cap">${escapeHtml(s.caption)}</div>` : ''}
-                  <div class="shot-meta">
-                    ${s.route ? `<code class="mono">${escapeHtml(s.route)}</code>` : ''}
-                    <span class="muted">${formatKB(s.rawBytes)} · 点击放大</span>
-                  </div>
+                  <span class="shot-tile-title" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</span>
+                  <span class="shot-zoom-icon" aria-hidden="true">⤢</span>
                 </figcaption>
               </figure>`;
             })
             .join('');
           return `<div class="card">
-            <div class="card-head"><h3>${escapeHtml(g)}</h3><span class="muted">${groupMap.get(g).length} 张</span></div>
+            <div class="card-head">
+              <div class="head-left"><h3>${escapeHtml(g)}</h3><span class="chip">${groupMap.get(g).length} 张</span></div>
+              <span class="muted" style="font-size:12px;">点击任意截图全屏查看与阅读说明</span>
+            </div>
             <div class="gallery-grid">${cards}</div>
           </div>`;
         })
         .join('')
     : `<div class="card"><div class="muted">本次交付未附带 UI 回归截图（例如纯后端变更）。</div></div>`;
 
-  // Tab 4: Review findings & logs
-  const findingsHtml = findings.length
-    ? findings
-        .map(
-          (f) => `<details class="fold log-searchable" data-search="${escapeHtml(`${f.severity} ${f.title} ${f.location} ${f.detail}`.toLowerCase())}">
-            <summary>
-              ${badge(f.severity || 'P2', f.severity || 'P2')}
-              ${f.status ? badge(f.status, f.status) : ''}
-              <span class="fold-title">${escapeHtml(f.title || '')}</span>
-              ${f.location ? `<code class="mono muted">${escapeHtml(f.location)}</code>` : ''}
-            </summary>
-            <div class="fold-body">${escapeHtml(redactText(f.detail || ''))}</div>
-          </details>`
-        )
-        .join('')
-    : `<div class="muted">无未解决阻断项（P0/P1 = 0）。</div>`;
+  // 10. Tab 4: Review findings & logs (compact 1-line rows -> Right Slide-Over Drawer)
+  const findingsRowsHtml = findings
+    .map((f, idx) => {
+      const drawerId = `finding-${idx}`;
+      const locShort = shortLocation(f.location);
+      const searchText = `${f.severity || ''} ${f.status || ''} ${f.title || ''} ${f.location || ''} ${f.detail || ''}`.toLowerCase();
+      registerDrawer(
+        drawerId,
+        `<div class="drawer-section">
+          <div class="drawer-kv-row">
+            ${badge(f.severity || 'P2', f.severity || 'P2')}
+            ${f.status ? badge(f.status, f.status) : ''}
+          </div>
+          ${f.location ? `<div class="drawer-entry-box"><span class="kv-k">代码位置</span><code class="mono copyable" data-copy="${escapeHtml(f.location)}" title="点击复制">${escapeHtml(f.location)}</code></div>` : ''}
+          <div class="drawer-body-text">${escapeHtml(redactText(f.detail || '无补充说明'))}</div>
+        </div>`
+      );
+      return `<div class="list-row log-row" data-log-kind="finding" data-search="${escapeHtml(searchText)}" data-drawer="${drawerId}" data-drawer-group="logs" data-drawer-title="${escapeHtml(f.title || '审查发现')}" data-drawer-tag="审查 ${escapeHtml(f.severity || 'P2')}">
+        <span class="row-left-tags">
+          ${badge(f.severity || 'P2', f.severity || 'P2')}
+          ${f.status ? badge(f.status, f.status) : ''}
+        </span>
+        <span class="row-title" title="${escapeHtml(f.title || '')}">${escapeHtml(f.title || '')}</span>
+        <span class="row-right">
+          ${locShort ? `<code class="mono muted row-loc">${escapeHtml(locShort)}</code>` : ''}
+          <span class="row-chevron">详情 →</span>
+        </span>
+      </div>`;
+    })
+    .join('');
 
-  const logsHtml = logs.length
-    ? logs
-        .map(
-          (l) => `<details class="fold log-searchable" data-search="${escapeHtml(`${l.category} ${l.title} ${l.summary} ${l.text.slice(0, 4000)}`.toLowerCase())}">
-            <summary>
-              ${badge(l.status, l.status)}
-              <span class="chip">${escapeHtml(l.category)}</span>
-              <span class="fold-title">${escapeHtml(l.title)}</span>
-              ${l.summary ? `<span class="muted" style="margin-left:auto;font-weight:400;">${escapeHtml(l.summary)}</span>` : ''}
-            </summary>
-            <div class="fold-body">
-              ${l.text ? `<pre class="code-block">${escapeHtml(l.text)}</pre>` : '<div class="muted">无内联日志正文</div>'}
-              ${l.attachmentUrl ? `<div style="margin-top:8px;"><a class="link" href="${escapeHtml(l.attachmentUrl)}" target="_blank" rel="noopener noreferrer">查看完整原始附件 ↗</a></div>` : ''}
-            </div>
-          </details>`
-        )
-        .join('')
-    : `<div class="muted">无附加运行日志。</div>`;
+  const logsRowsHtml = logs
+    .map((l, idx) => {
+      const drawerId = `log-${idx}`;
+      const searchText = `${l.category} ${l.title} ${l.summary} ${l.text.slice(0, 4000)}`.toLowerCase();
+      registerDrawer(
+        drawerId,
+        `<div class="drawer-section">
+          <div class="drawer-kv-row">
+            ${badge(l.status, l.status)}
+            <span class="chip">${escapeHtml(l.category)}</span>
+            ${l.truncated ? '<span class="badge badge-warn">超长已首尾裁剪</span>' : ''}
+            ${l.attachmentUrl ? `<a class="link" href="${escapeHtml(l.attachmentUrl)}" target="_blank" rel="noopener noreferrer">查看完整原始附件 ↗</a>` : ''}
+          </div>
+          ${l.summary ? `<p class="drawer-lead">${escapeHtml(l.summary)}</p>` : ''}
+        </div>
+        <div class="drawer-section">
+          <div class="drawer-subh-row">
+            <h4 class="drawer-subh" style="margin:0;">脱敏日志内容</h4>
+            ${l.text ? '<button type="button" class="btn btn-sm copy-block-btn">复制日志</button>' : ''}
+          </div>
+          ${l.text ? `<pre class="code-block code-block-tall">${escapeHtml(l.text)}</pre>` : '<div class="muted">无内联日志正文</div>'}
+        </div>`
+      );
+      return `<div class="list-row log-row" data-log-kind="log" data-search="${escapeHtml(searchText)}" data-drawer="${drawerId}" data-drawer-group="logs" data-drawer-title="${escapeHtml(l.title)}" data-drawer-tag="${escapeHtml(l.category)}">
+        <span class="row-left-tags">
+          ${badge(l.status, l.status)}
+          <span class="chip">${escapeHtml(l.category)}</span>
+        </span>
+        <span class="row-title" title="${escapeHtml(l.title)}">${escapeHtml(l.title)}</span>
+        <span class="row-right">
+          <span class="row-chevron">详情 →</span>
+        </span>
+      </div>`;
+    })
+    .join('');
 
-  // Lightbox index payload (minimal metadata, image src read from DOM img)
-  const lightboxPayload = screenshots
-    .filter((s) => s.dataUri)
-    .map((s) => ({ id: s.id, title: s.title, caption: s.caption, route: s.route }));
+  // Lightbox metadata (image src read dynamically from canonical data-shot-id)
+  const lightboxPayload = embeddedShots.map((s) => ({
+    id: s.id,
+    title: s.title,
+    caption: s.caption,
+    route: s.route,
+    size: formatKB(s.rawBytes),
+    attachmentUrl: s.attachmentUrl,
+  }));
 
   const html = `<!doctype html>
 <html lang="zh-CN">
@@ -553,231 +773,305 @@ function buildHtml(data, baseDir, maxBytes) {
   --radius:10px;--shadow:0 1px 2px rgba(15,23,42,.05);
 }
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+body.overlay-open{overflow:hidden}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
 .muted{color:var(--muted)}
-a.link{color:var(--accent);text-decoration:none;font-weight:500}
+a.link{color:var(--accent);text-decoration:none;font-weight:500;font-size:13px}
 a.link:hover{text-decoration:underline}
 
-.topbar{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--border)}
-.topbar-inner{max-width:1240px;margin:0 auto;padding:14px 20px 0}
-.header-row{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
-.title-wrap{min-width:260px;flex:1}
-.title-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-h1{margin:0;font-size:19px;font-weight:700;letter-spacing:-.01em}
-.subtitle{margin:4px 0 8px;color:var(--text-2);font-size:13.5px}
-.meta-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
-.meta-chip{background:var(--subtle);border:1px solid var(--border);border-radius:6px;padding:2px 8px;font-size:12px;color:var(--text-2)}
-.meta-chip strong{color:var(--text);font-weight:600;margin-right:4px}
-.header-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.btn{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:7px;font-size:13px;font-weight:600;border:1px solid var(--border);background:var(--surface);color:var(--text);text-decoration:none;cursor:pointer;transition:.15s}
-.btn:hover{background:var(--subtle)}
+/* Slim Sticky Topbar */
+.topbar{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--border)}
+.topbar-inner{max-width:1240px;margin:0 auto;padding:10px 20px 0}
+.header-row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.title-line{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.header-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;flex-shrink:0}
+.btn{display:inline-flex;align-items:center;gap:5px;padding:6px 11px;border-radius:7px;font-size:12.5px;font-weight:600;border:1px solid var(--border);background:var(--surface);color:var(--text);text-decoration:none;cursor:pointer;transition:.15s;line-height:1.2}
+.btn:hover:not(:disabled){background:var(--subtle)}
+.btn:disabled{opacity:.42;cursor:not-allowed}
+.btn-sm{padding:5px 10px;font-size:12px}
 .btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn-primary:hover{background:#1d4ed8}
+.btn-warn{background:var(--warn-bg);border-color:var(--warn-bd);color:var(--warn)}
+.btn-warn:hover{background:#fef3c7}
+.link-btn{appearance:none;border:0;background:transparent;color:var(--accent);font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 4px;border-radius:5px}
+.link-btn:hover{background:var(--accent-bg)}
 
 .tabs{display:flex;gap:4px;margin-top:6px;overflow-x:auto}
-.tab{appearance:none;border:0;background:transparent;padding:10px 14px;font-size:13.5px;font-weight:600;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.tab{appearance:none;border:0;background:transparent;padding:8px 13px;font-size:13px;font-weight:600;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .tab:hover{color:var(--text)}
 .tab.active{color:var(--accent);border-bottom-color:var(--accent)}
-.tab-count{background:var(--subtle);color:var(--text-2);border-radius:999px;padding:1px 7px;font-size:11.5px;font-weight:600}
+.tab-count{background:var(--subtle);color:var(--text-2);border-radius:999px;padding:1px 7px;font-size:11px;font-weight:600}
 .tab.active .tab-count{background:var(--accent-bg);color:var(--accent)}
 
-.container{max-width:1240px;margin:0 auto;padding:18px 20px 56px}
+.container{max-width:1240px;margin:0 auto;padding:14px 20px 48px}
 .panel{display:none}
 .panel.active{display:block}
 
-.banner{border-radius:var(--radius);padding:12px 16px;margin-bottom:16px;border:1px solid var(--border)}
-.banner-warn{background:var(--warn-bg);border-color:var(--warn-bd);color:#78350f}
-.banner-err{background:var(--err-bg);border-color:var(--err-bd);color:#7f1d1d}
-.banner-ok{background:var(--ok-bg);border-color:var(--ok-bd);color:#065f46}
-.banner-info{background:var(--accent-bg);border-color:var(--accent-bd);color:#1e3a8a}
-.banner-title{font-weight:700;margin-bottom:4px;font-size:13.5px}
-.banner ul{margin:0;padding-left:18px;font-size:13px}
+/* Compact 1-line Alert Strip */
+.alert-strip{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:8px;border:1px solid var(--border);margin-bottom:14px;font-size:12.5px}
+.alert-warn{background:var(--warn-bg);border-color:var(--warn-bd);color:#78350f}
+.alert-err{background:var(--err-bg);border-color:var(--err-bd);color:#7f1d1d}
+.alert-ok{background:var(--ok-bg);border-color:var(--ok-bd);color:#065f46}
+.alert-info{background:var(--accent-bg);border-color:var(--accent-bd);color:#1e3a8a}
+.alert-strip-badge{font-weight:700;white-space:nowrap;flex-shrink:0}
+.alert-strip-text{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.alert-strip-btn{appearance:none;border:0;background:rgba(255,255,255,.72);color:inherit;font-weight:600;font-size:12px;padding:3px 9px;border-radius:6px;cursor:pointer;white-space:nowrap;flex-shrink:0}
+.alert-strip-btn:hover{background:#fff}
 
-.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:16px}
-.kpi{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;box-shadow:var(--shadow)}
-.kpi-label{font-size:12px;color:var(--muted);font-weight:600}
-.kpi-val{font-size:22px;font-weight:700;margin:4px 0 2px;letter-spacing:-.02em}
-.kpi-sub{font-size:12px;color:var(--text-2)}
+/* Clickable KPI Cards */
+.kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+@media (max-width:860px){.kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;box-shadow:var(--shadow);cursor:pointer;transition:border-color .15s,transform .12s;text-align:left}
+.kpi:hover{border-color:#93c5fd;transform:translateY(-1px)}
+.kpi-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.kpi-label{font-size:11.5px;color:var(--muted);font-weight:600}
+.kpi-arrow{font-size:11.5px;color:var(--muted)}
+.kpi-val{font-size:20px;font-weight:700;margin:3px 0 2px;letter-spacing:-.02em}
+.kpi-sub{font-size:12px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mini-bar{display:flex;height:5px;border-radius:999px;overflow:hidden;background:var(--subtle);margin-top:6px;gap:1px}
+.mini-bar .seg-ok{background:var(--ok)}.mini-bar .seg-warn{background:#d97706}.mini-bar .seg-err{background:var(--err)}
 
-.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px 18px;margin-bottom:16px;box-shadow:var(--shadow)}
-.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap}
-.card-head h3{margin:0;font-size:15px;font-weight:700}
-.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
-.subcard{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px 14px}
-.subcard h4{margin:0 0 8px;font-size:13px;font-weight:700;color:var(--text)}
-.clean-list{margin:0;padding-left:18px;color:var(--text-2);font-size:13.5px}
-.clean-list li{margin:4px 0}
+/* Cards & Grids */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;margin-bottom:14px;box-shadow:var(--shadow)}
+.card-compact{padding:10px 14px}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.head-left,.impact-head-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.card-head h3{margin:0;font-size:14.5px;font-weight:700}
 
-.pr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px}
-.pr-card{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px 14px}
-.pr-card-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
-.pr-repo{font-weight:700;font-size:14px}
-.pr-branch{color:var(--text-2);margin-top:2px;word-break:break-all}
-.pr-badges{display:flex;gap:6px;flex-wrap:wrap}
-.pr-meta{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:12.5px;color:var(--text-2);align-items:center}
-.pr-note{margin-top:8px;padding:6px 10px;border-radius:6px;background:var(--warn-bg);border:1px solid var(--warn-bd);color:#78350f;font-size:12.5px}
-.copyable{cursor:pointer;background:var(--surface);border:1px solid var(--border);padding:1px 6px;border-radius:5px}
-.copyable:hover{border-color:var(--accent);color:var(--accent)}
+/* Visual Shot Tiles (Featured Overview + Gallery + Drawer) */
+.featured-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.gallery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+.drawer-shot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.shot-tile{margin:0;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--bg);cursor:zoom-in;transition:transform .12s,box-shadow .12s,border-color .12s}
+.shot-tile:hover{transform:translateY(-1px);box-shadow:0 4px 12px rgba(15,23,42,.08);border-color:#93c5fd}
+.shot-tile:hover .shot-zoom-icon{color:var(--accent)}
+.shot-missing{cursor:default;padding:12px}
+.shot-img-wrap{background:#e2e8f0;aspect-ratio:16/10;overflow:hidden}
+.shot-img-wrap img{width:100%;height:100%;object-fit:cover;display:block}
+.shot-tile figcaption{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 10px;background:var(--surface);border-top:1px solid var(--border)}
+.shot-tile-title{font-weight:600;font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shot-zoom-icon{color:var(--muted);font-size:12px;flex-shrink:0}
 
-.badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;border:1px solid transparent;white-space:nowrap}
+/* Impact Graphs */
+.impact-empty-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px}
+.impact-head-actions{display:flex;gap:6px;flex-wrap:wrap}
+.impact-summary{margin:0 0 8px;font-size:12.5px;color:var(--text-2)}
+.impact-gaps{margin:0 0 8px;border:1px solid var(--warn-bd);background:var(--warn-bg);border-radius:7px;padding:6px 10px;font-size:12.5px;color:#78350f}
+.impact-gaps>summary{cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none}
+.impact-gaps>summary::-webkit-details-marker{display:none}
+.impact-gaps-body{margin-top:6px;padding-top:6px;border-top:1px solid var(--warn-bd)}
+.impact-svg-wrap{overflow:auto;max-height:460px;border:1px solid var(--border);border-radius:8px;background:#f8fafc}
+.impact-svg-node{cursor:pointer}
+.impact-svg-node:hover rect{stroke-width:2.4;filter:drop-shadow(0 2px 4px rgba(37,99,235,.15))}
+.impact-legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:7px}
+.legend-dot{display:inline-block;width:10px;height:10px;border-radius:3px;vertical-align:middle;margin-right:-4px}
+.legend-changed{background:#fffbeb;border:1.5px solid #b45309}
+.legend-ref{background:#eff6ff;border:1.5px solid #2563eb}
+.legend-dash{display:inline-block;width:14px;height:0;border-top:2px dashed #b45309;vertical-align:middle;margin-right:-4px}
+.impact-folds{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;margin-top:10px}
+.impact-fold{margin-bottom:0 !important}
+.table-wrap{overflow:auto}
+.impact-table{width:100%;border-collapse:collapse;font-size:12.5px}
+.impact-table th,.impact-table td{border:1px solid var(--border);padding:7px 9px;text-align:left;vertical-align:top}
+.impact-table th{background:var(--subtle);font-weight:600;white-space:nowrap}
+
+/* Compact PR Strip */
+.pr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px}
+.pr-card{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 12px}
+.pr-card-head{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.pr-title-col{min-width:0;flex:1}
+.pr-repo{font-weight:700;font-size:13.5px}
+.pr-branch{color:var(--text-2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pr-badges{display:flex;gap:5px;flex-wrap:wrap;flex-shrink:0}
+.pr-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding-top:7px;border-top:1px solid var(--border);font-size:12px}
+.pr-foot-actions{display:flex;align-items:center;gap:10px}
+.pr-note{padding:8px 10px;border-radius:6px;background:var(--warn-bg);border:1px solid var(--warn-bd);color:#78350f;font-size:12.5px}
+
+/* 3 Summary Entry Cards (Scope / Impact / Plan) */
+.summary-cards-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}
+@media (max-width:860px){.summary-cards-grid{grid-template-columns:1fr}}
+.summary-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;box-shadow:var(--shadow);cursor:pointer;transition:border-color .15s,transform .12s;display:flex;flex-direction:column;gap:7px}
+.summary-card:hover{border-color:#93c5fd;transform:translateY(-1px)}
+.summary-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.summary-card-head h4{margin:0;font-size:13.5px;font-weight:700}
+.summary-chips{display:flex;gap:5px;flex-wrap:wrap}
+.preview-list{margin:0;padding-left:16px;color:var(--text-2);font-size:12.5px}
+.preview-list li{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:2px 0}
+.preview-empty{font-size:12.5px}
+
+/* Badges, Chips, Toolbars */
+.badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid transparent;white-space:nowrap}
 .badge-ok{color:var(--ok);background:var(--ok-bg);border-color:var(--ok-bd)}
 .badge-warn{color:var(--warn);background:var(--warn-bg);border-color:var(--warn-bd)}
 .badge-err{color:var(--err);background:var(--err-bg);border-color:var(--err-bd)}
 .badge-info{color:var(--accent);background:var(--accent-bg);border-color:var(--accent-bd)}
-.chip{background:var(--subtle);border:1px solid var(--border);color:var(--text-2);border-radius:6px;padding:1px 7px;font-size:11.5px;font-weight:500}
+.chip{background:var(--subtle);border:1px solid var(--border);color:var(--text-2);border-radius:6px;padding:1px 7px;font-size:11px;font-weight:500;white-space:nowrap}
+.meta-row{display:flex;gap:6px;flex-wrap:wrap}
+.meta-chip{background:var(--subtle);border:1px solid var(--border);border-radius:6px;padding:2px 8px;font-size:12px;color:var(--text-2)}
+.meta-chip strong{color:var(--text);font-weight:600;margin-right:4px}
 
 .toolbar{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:12px}
 .filter-group{display:flex;gap:6px;flex-wrap:wrap}
-.pill{border:1px solid var(--border);background:var(--surface);color:var(--text-2);border-radius:999px;padding:4px 12px;font-size:12.5px;font-weight:600;cursor:pointer}
+.pill{border:1px solid var(--border);background:var(--surface);color:var(--text-2);border-radius:999px;padding:4px 11px;font-size:12px;font-weight:600;cursor:pointer}
 .pill.active{background:var(--accent-bg);border-color:var(--accent-bd);color:var(--accent)}
-.search-input{padding:6px 11px;border:1px solid var(--border);border-radius:7px;font-size:13px;min-width:240px;background:var(--surface);color:var(--text)}
+.search-input{padding:6px 10px;border:1px solid var(--border);border-radius:7px;font-size:12.5px;min-width:220px;background:var(--surface);color:var(--text)}
 .search-input:focus{outline:none;border-color:var(--accent)}
 
-details.ac-item{border:1px solid var(--border);border-radius:8px;margin-bottom:8px;background:var(--surface);overflow:hidden}
-details.ac-item[open]{border-color:#cbd5e1;box-shadow:0 2px 6px rgba(15,23,42,.04)}
-summary.ac-summary{list-style:none;cursor:pointer;padding:11px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-summary.ac-summary::-webkit-details-marker{display:none}
-summary.ac-summary:hover{background:var(--bg)}
-.ac-id{font-weight:700;color:var(--accent);min-width:64px}
-.ac-main{flex:1;min-width:220px;display:flex;flex-direction:column;gap:2px}
-.ac-feature{font-weight:600;color:var(--text)}
-.ac-entry{color:var(--muted);font-size:12px;word-break:break-all}
-.ac-badges{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.ac-body{border-top:1px solid var(--border);padding:14px 16px;background:var(--bg)}
-.kv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:10px}
-.kv-k{display:block;font-size:11.5px;font-weight:700;color:var(--muted);margin-bottom:2px;text-transform:uppercase}
-.kv-v{font-size:13px;color:var(--text-2);background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:8px 10px;white-space:pre-wrap;word-break:break-word}
+/* Compact 1-Line Clickable Rows (AC + Review + Logs) */
+.list-stack{display:flex;flex-direction:column;gap:6px}
+.list-row{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);cursor:pointer;transition:border-color .14s,background .14s;min-height:46px}
+.list-row:hover{border-color:#93c5fd;background:#f8fbff}
+.row-id{font-weight:700;color:var(--accent);min-width:68px;flex-shrink:0}
+.row-left-tags{display:flex;align-items:center;gap:5px;flex-shrink:0}
+.row-title{flex:1;min-width:0;font-weight:600;font-size:13.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-right{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.row-thumbs{display:flex;align-items:center;gap:4px}
+.row-thumb{padding:0;border:1px solid var(--border);border-radius:4px;overflow:hidden;width:46px;height:28px;background:#e2e8f0;cursor:zoom-in;flex-shrink:0}
+.row-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.row-thumb:hover{border-color:var(--accent)}
+.row-loc{max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-chevron{font-size:12px;font-weight:600;color:var(--accent);white-space:nowrap;margin-left:4px}
 
+/* Collapsible details (impact graph & fallback) */
 details.fold{border:1px solid var(--border);border-radius:8px;background:var(--surface);margin-bottom:8px;overflow:hidden}
-details.fold-nested{margin-top:10px}
-details.fold>summary{cursor:pointer;padding:10px 14px;font-weight:600;font-size:13px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--subtle)}
+details.fold>summary{cursor:pointer;padding:8px 12px;font-weight:600;font-size:12.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--subtle);list-style:none}
+details.fold>summary::-webkit-details-marker{display:none}
 details.fold>summary:hover{background:#e2e8f0}
-.fold-title{color:var(--text)}
-.fold-body{padding:12px 14px;font-size:13px;color:var(--text-2);white-space:pre-wrap;word-break:break-word}
-pre.code-block{margin:0;padding:12px;background:#0f172a;color:#e2e8f0;border-radius:6px;overflow:auto;max-height:420px;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+.fold-body{padding:10px 12px;font-size:12.5px;color:var(--text-2)}
 
-.mini-gallery{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
-.mini-shot{margin:0;width:220px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface);cursor:zoom-in}
-.mini-shot img{display:block;width:100%;height:126px;object-fit:cover;background:#e2e8f0}
-.mini-shot figcaption{padding:6px 8px;font-size:12px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Drawer & Reusable Detail Blocks */
+.clean-list{margin:0;padding-left:18px;color:var(--text-2);font-size:13px}
+.clean-list li{margin:4px 0}
+.banner{border-radius:8px;padding:10px 14px;border:1px solid var(--border)}
+.banner-warn{background:var(--warn-bg);border-color:var(--warn-bd);color:#78350f}
+.banner-err{background:var(--err-bg);border-color:var(--err-bd);color:#7f1d1d}
+.banner-ok{background:var(--ok-bg);border-color:var(--ok-bd);color:#065f46}
+.banner-info{background:var(--accent-bg);border-color:var(--accent-bd);color:#1e3a8a}
+.banner ul{margin:0;padding-left:18px;font-size:13px}
+.kv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
+.kv-k{display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:3px;text-transform:uppercase;letter-spacing:.02em}
+.kv-v{font-size:13px;color:var(--text-2);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 10px;white-space:pre-wrap;word-break:break-word}
+.kv-line{margin-bottom:8px;font-size:12.5px}
+.copyable{cursor:pointer;background:var(--surface);border:1px solid var(--border);padding:2px 6px;border-radius:5px;display:inline-block;word-break:break-all}
+.copyable:hover{border-color:var(--accent);color:var(--accent)}
+pre.code-block{margin:0;padding:12px;background:#0f172a;color:#e2e8f0;border-radius:7px;overflow:auto;max-height:380px;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+pre.code-block-tall{max-height:62vh}
 
-.gallery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
-.shot-card{margin:0;border:1px solid var(--border);border-radius:9px;overflow:hidden;background:var(--bg);cursor:zoom-in;transition:transform .12s,box-shadow .12s}
-.shot-card:hover{transform:translateY(-1px);box-shadow:0 4px 12px rgba(15,23,42,.08)}
-.shot-missing{cursor:default;padding:14px}
-.shot-img-wrap{background:#e2e8f0;aspect-ratio:16/10;overflow:hidden}
-.shot-img-wrap img{width:100%;height:100%;object-fit:cover;display:block}
-.shot-card figcaption{padding:10px 12px;background:var(--surface);border-top:1px solid var(--border)}
-.shot-title{font-weight:600;font-size:13.5px;color:var(--text)}
-.shot-cap{font-size:12.5px;color:var(--text-2);margin-top:2px}
-.shot-meta{display:flex;justify-content:space-between;gap:8px;margin-top:6px;font-size:11.5px;align-items:center;flex-wrap:wrap}
+/* Right Slide-Over Detail Drawer */
+.drawer-backdrop{position:fixed;inset:0;z-index:80;background:rgba(15,23,42,.42);opacity:0;pointer-events:none;transition:opacity .18s ease}
+.drawer-backdrop.open{opacity:1;pointer-events:auto}
+.drawer{position:fixed;top:0;right:0;bottom:0;z-index:85;width:min(760px,95vw);background:var(--surface);box-shadow:-12px 0 36px rgba(15,23,42,.18);display:flex;flex-direction:column;transform:translateX(100%);transition:transform .2s cubic-bezier(.22,1,.36,1)}
+.drawer.wide{width:min(960px,96vw)}
+.drawer.open{transform:translateX(0)}
+.drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);background:var(--surface);flex-shrink:0}
+.drawer-head-left{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.drawer-title{margin:0;font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drawer-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.drawer-body{flex:1;overflow-y:auto;padding:16px 18px 28px}
+.drawer-section{margin-bottom:16px}
+.drawer-section:last-child{margin-bottom:0}
+.drawer-subh{margin:0 0 8px;font-size:12.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.02em}
+.drawer-subh-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.drawer-kv-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.drawer-lead{margin:8px 0 0;font-size:14px;font-weight:600;color:var(--text)}
+.drawer-text{margin:6px 0 0;font-size:13px;color:var(--text-2)}
+.drawer-body-text{margin-top:10px;font-size:13.5px;color:var(--text-2);white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:10px 12px}
+.drawer-entry-box{margin-top:10px}
 
-.lightbox{position:fixed;inset:0;z-index:100;background:rgba(15,23,42,.88);display:none;flex-direction:column;padding:16px}
+/* Full-screen Lightbox (z-index above Drawer) */
+.lightbox{position:fixed;inset:0;z-index:120;background:rgba(15,23,42,.92);display:none;flex-direction:column;padding:14px 18px}
 .lightbox.open{display:flex}
-.lb-bar{display:flex;justify-content:space-between;align-items:center;color:#f8fafc;gap:12px;margin-bottom:10px}
+.lb-bar{display:flex;justify-content:space-between;align-items:center;color:#f8fafc;gap:12px;margin-bottom:10px;flex-wrap:wrap}
 .lb-title{font-weight:600;font-size:14px}
-.lb-actions{display:flex;gap:8px}
-.lb-btn{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22);color:#fff;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px}
+.lb-actions{display:flex;gap:6px;flex-wrap:wrap}
+.lb-btn{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22);color:#fff;border-radius:6px;padding:5px 11px;cursor:pointer;font-size:12.5px;text-decoration:none}
 .lb-btn:hover{background:rgba(255,255,255,.22)}
 .lb-stage{flex:1;overflow:auto;display:flex;align-items:center;justify-content:center}
 .lb-stage img{max-width:100%;max-height:100%;border-radius:6px;box-shadow:0 12px 40px rgba(0,0,0,.5)}
 .lb-stage.actual img{max-width:none;max-height:none}
-.lb-cap{color:#cbd5e1;font-size:12.5px;text-align:center;margin-top:8px}
+.lb-cap{color:#cbd5e1;font-size:12.5px;text-align:center;margin-top:8px;display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap}
+.lb-cap a{color:#93c5fd}
 
-.footer{text-align:center;color:var(--muted);font-size:12px;margin-top:24px}
+.footer{text-align:center;color:var(--muted);font-size:11.5px;margin-top:20px}
 </style>
 </head>
 <body>
 <header class="topbar">
   <div class="topbar-inner">
     <div class="header-row">
-      <div class="title-wrap">
-        <div class="title-line">
-          ${badge(data.verdict || 'PASS', data.verdict || 'PASS')}
-          <h1>${escapeHtml(data.title || '交付审阅报告')}</h1>
-        </div>
-        ${data.subtitle ? `<div class="subtitle">${escapeHtml(redactText(data.subtitle))}</div>` : ''}
-        <div class="meta-row">
-          ${metaHtml}
-          <span class="meta-chip"><strong>生成时间</strong> ${escapeHtml(data.generatedAt || new Date().toISOString())}</span>
-        </div>
+      <div class="title-line">
+        ${badge(data.verdict || 'PASS', data.verdict || 'PASS')}
+        <h1 title="${escapeHtml(data.title || '交付审阅报告')}">${escapeHtml(data.title || '交付审阅报告')}</h1>
+        ${firstMeta ? `<span class="chip">${escapeHtml(firstMeta.value)}</span>` : ''}
       </div>
-      <div class="header-actions">${prButtonsHtml}</div>
+      <div class="header-actions">
+        ${prButtonsHtml}
+        ${briefTriggerHtml}
+      </div>
     </div>
     <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="overview">总览与影响范围</button>
-      <button class="tab" data-tab="ac">AC 验收矩阵 <span class="tab-count">${acList.length}</span></button>
-      <button class="tab" data-tab="shots">UI 回归截图 <span class="tab-count">${screenshots.length}</span></button>
-      <button class="tab" data-tab="logs">审查与运行日志 <span class="tab-count">${findings.length + logs.length}</span></button>
+      <button class="tab active" data-tab="overview">总览</button>
+      <button class="tab" data-tab="ac">AC 验收 <span class="tab-count">${acTotal}</span></button>
+      <button class="tab" data-tab="shots">UI 截图 <span class="tab-count">${screenshots.length}</span></button>
+      <button class="tab" data-tab="logs">审查与日志 <span class="tab-count">${findings.length + logs.length}</span></button>
     </nav>
   </div>
 </header>
 
 <main class="container">
-  ${attentionHtml}
+  ${alertStripHtml}
 
   <section class="panel active" id="panel-overview">
     <div class="kpi-grid">
-      <div class="kpi">
-        <div class="kpi-label">总体交付结论</div>
+      <button type="button" class="kpi" data-drawer="brief" data-drawer-title="交付概况与待办提醒" data-drawer-tag="概况">
+        <div class="kpi-top"><span class="kpi-label">交付结论</span><span class="kpi-arrow">详情 →</span></div>
         <div class="kpi-val">${escapeHtml(data.verdict || 'PASS')}</div>
-        <div class="kpi-sub">${escapeHtml(data.verdictNote || '')}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">AC 验收覆盖</div>
-        <div class="kpi-val">${acPass} / ${acList.length}</div>
-        <div class="kpi-sub">通过 ${acPass} · 豁免/注意 ${acWarn} · 失败 ${acFail}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">代码审查结论</div>
+        <div class="kpi-sub">${escapeHtml(redactText(data.verdictNote || data.subtitle || '点击查看交付概况'))}</div>
+      </button>
+      <button type="button" class="kpi" data-goto-tab="ac">
+        <div class="kpi-top"><span class="kpi-label">AC 验收</span><span class="kpi-arrow">查看 →</span></div>
+        <div class="kpi-val">${acPass} / ${acTotal}</div>
+        <div class="kpi-sub">通过 ${acPass} · 注意 ${acWarn} · 失败 ${acFail}</div>
+        ${acTotal ? `<div class="mini-bar"><span class="seg-ok" style="width:${acPctPass}%"></span><span class="seg-warn" style="width:${acPctWarn}%"></span><span class="seg-err" style="width:${acPctFail}%"></span></div>` : ''}
+      </button>
+      <button type="button" class="kpi" data-goto-tab="logs">
+        <div class="kpi-top"><span class="kpi-label">代码审查</span><span class="kpi-arrow">查看 →</span></div>
         <div class="kpi-val">P0/P1: ${p01Count}</div>
-        <div class="kpi-sub">非阻断建议 (P2/Follow-up): ${p2Count}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">交付证据资产</div>
-        <div class="kpi-val">${screenshots.length} 图 · ${logs.length} 日志</div>
-        <div class="kpi-sub">已内嵌截图 ${formatKB(usedImageBytes)}（离线可看）</div>
-      </div>
+        <div class="kpi-sub">建议 ${p2Count} · 日志 ${logs.length}</div>
+      </button>
+      <button type="button" class="kpi" data-goto-tab="shots">
+        <div class="kpi-top"><span class="kpi-label">视觉与图谱</span><span class="kpi-arrow">查看 →</span></div>
+        <div class="kpi-val">${screenshots.length} 图 · ${impactGraphCount} 图谱</div>
+        <div class="kpi-sub">内嵌 ${formatKB(usedImageBytes)}（离线可用）</div>
+      </button>
     </div>
 
-    ${prs.length ? `<div class="card"><div class="card-head"><h3>代码仓库与 Pull Requests</h3></div><div class="pr-grid">${prCardsHtml}</div></div>` : ''}
-
-    <div class="card">
-      <div class="card-head"><h3>需求目标与范围边界（Scope Lock）</h3></div>
-      <div class="grid-2">
-        <div class="subcard"><h4>核心目标</h4>${renderList(scope.goals, '未填写')}</div>
-        <div class="subcard"><h4>明确非目标 / 范围外</h4>${renderList(scope.nonGoals, '无')}</div>
-      </div>
-      ${scope.followUps && scope.followUps.length ? `<div class="subcard" style="margin-top:12px;"><h4>后续建议（Follow-up / P2）</h4>${renderList(scope.followUps, '无')}</div>` : ''}
-    </div>
-
-    <div class="card">
-      <div class="card-head"><h3>系统影响范围</h3></div>
-      <div class="grid-2">${impactHtml}</div>
-    </div>
+    ${featuredShotsHtml}
 
     ${impactGraphsHtml}
 
-    ${planHtml}
+    ${prs.length ? `<div class="card"><div class="card-head"><h3>Pull Requests</h3><span class="chip">${prs.length} 个仓库</span></div><div class="pr-grid">${prCardsHtml}</div></div>` : ''}
+
+    ${summaryCardsHtml}
   </section>
 
   <section class="panel" id="panel-ac">
     <div class="card">
       <div class="toolbar">
         <div class="filter-group">
-          <button class="pill active" data-ac-filter="all">全部 (${acList.length})</button>
-          <button class="pill" data-ac-filter="ok">通过 (${acPass})</button>
-          <button class="pill" data-ac-filter="warn">豁免 / 注意 (${acWarn})</button>
-          <button class="pill" data-ac-filter="err">失败 (${acFail})</button>
+          <button type="button" class="pill active" data-ac-filter="all">全部 (${acTotal})</button>
+          <button type="button" class="pill" data-ac-filter="ok">通过 (${acPass})</button>
+          <button type="button" class="pill" data-ac-filter="warn">注意 (${acWarn})</button>
+          <button type="button" class="pill" data-ac-filter="err">失败 (${acFail})</button>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <input class="search-input" id="ac-search" type="search" placeholder="筛选 AC 编号、功能、入口..." />
-          <button class="btn" id="ac-expand-all">全部展开</button>
-          <button class="btn" id="ac-collapse-all">全部折叠</button>
-        </div>
+        <input class="search-input" id="ac-search" type="search" placeholder="筛选 AC 编号、功能、入口..." />
       </div>
-      ${acRowsHtml || '<div class="muted">暂无 AC 记录。</div>'}
+      <div class="list-stack" id="ac-list">
+        ${acRowsHtml || '<div class="muted">暂无 AC 记录。</div>'}
+        <div class="muted empty-hint" id="ac-empty" style="display:none;padding:12px 4px;">无匹配的 AC 条目。</div>
+      </div>
     </div>
   </section>
 
@@ -788,105 +1082,269 @@ pre.code-block{margin:0;padding:12px;background:#0f172a;color:#e2e8f0;border-rad
   <section class="panel" id="panel-logs">
     <div class="card">
       <div class="toolbar">
-        <h3 style="margin:0;font-size:15px;">代码审查 Finding 与运行日志</h3>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <input class="search-input" id="log-search" type="search" placeholder="搜索日志、文件路径、报错关键字..." />
-          <button class="btn" id="log-expand-all">全部展开</button>
-          <button class="btn" id="log-collapse-all">全部折叠</button>
+        <div class="filter-group">
+          <button type="button" class="pill active" data-log-filter="all">全部 (${findings.length + logs.length})</button>
+          <button type="button" class="pill" data-log-filter="finding">代码审查 (${findings.length})</button>
+          <button type="button" class="pill" data-log-filter="log">运行日志 (${logs.length})</button>
         </div>
+        <input class="search-input" id="log-search" type="search" placeholder="搜索日志、文件路径、关键字..." />
       </div>
-      <h4 style="margin:8px 0 8px;font-size:13px;color:var(--muted);">独立代码审查发现</h4>
-      ${findingsHtml}
-      <h4 style="margin:18px 0 8px;font-size:13px;color:var(--muted);">构建、单测与动态验收日志（已脱敏）</h4>
-      ${logsHtml}
+      <div class="list-stack" id="log-list">
+        ${findingsRowsHtml}
+        ${logsRowsHtml}
+        ${!findings.length && !logs.length ? '<div class="muted">无审查发现或运行日志。</div>' : ''}
+        <div class="muted empty-hint" id="log-empty" style="display:none;padding:12px 4px;">无匹配的审查发现或运行日志。</div>
+      </div>
     </div>
   </section>
 
-  <footer class="footer">单文件离线自包含交付审阅报告 · 所有敏感凭据与配置均已脱敏过滤</footer>
+  <footer class="footer">单文件离线自包含交付审阅报告 · 点击任意条目或图谱节点查看详情 · 凭据已自动脱敏</footer>
 </main>
 
+<!-- Unified Right Slide-Over Detail Drawer -->
+<div class="drawer-backdrop" id="drawer-backdrop"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+  <div class="drawer-head">
+    <div class="drawer-head-left">
+      <span class="chip" id="drawer-tag" style="display:none;"></span>
+      <h3 class="drawer-title" id="drawer-title">详情</h3>
+    </div>
+    <div class="drawer-actions">
+      <button type="button" class="btn btn-sm" id="drawer-prev" style="display:none;">← 上一条</button>
+      <button type="button" class="btn btn-sm" id="drawer-next" style="display:none;">下一条 →</button>
+      <button type="button" class="btn btn-sm" id="drawer-close">关闭 (Esc)</button>
+    </div>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+
+<!-- Full-screen Screenshot Lightbox -->
 <div class="lightbox" id="lightbox" role="dialog" aria-modal="true">
   <div class="lb-bar">
     <div class="lb-title" id="lb-title"></div>
     <div class="lb-actions">
-      <button class="lb-btn" id="lb-prev">← 上一张</button>
-      <button class="lb-btn" id="lb-next">下一张 →</button>
-      <button class="lb-btn" id="lb-zoom">1:1 / 适应窗口</button>
-      <button class="lb-btn" id="lb-close">关闭 (Esc)</button>
+      <button type="button" class="lb-btn" id="lb-prev">← 上一张</button>
+      <button type="button" class="lb-btn" id="lb-next">下一张 →</button>
+      <button type="button" class="lb-btn" id="lb-zoom">1:1 / 适应</button>
+      <button type="button" class="lb-btn" id="lb-close">关闭 (Esc)</button>
     </div>
   </div>
   <div class="lb-stage" id="lb-stage"><img id="lb-img" alt="" /></div>
   <div class="lb-cap" id="lb-cap"></div>
 </div>
 
+<!-- Inert Detail Templates -->
+${drawerTemplates.join('\n')}
+
 <script>
 (() => {
-  document.querySelectorAll('[data-impact-target]').forEach((link) => {
-    link.addEventListener('click', () => {
-      const target = document.getElementById(link.dataset.impactTarget);
-      for (let el = target; el; el = el.parentElement) if (el.tagName === 'DETAILS') el.open = true;
-      if (target) target.scrollIntoView({block:'nearest'});
-    });
+  // 1. Canonical shot image hydration (0 Base64 duplication)
+  const shotSrcMap = new Map();
+  document.querySelectorAll('img[data-shot-id]').forEach((img) => {
+    shotSrcMap.set(img.dataset.shotId, img.getAttribute('src') || '');
   });
-  // Tabs
+  function hydrateShotRefs(root) {
+    (root || document).querySelectorAll('img[data-shot-ref]').forEach((img) => {
+      const src = shotSrcMap.get(img.dataset.shotRef);
+      if (src) img.setAttribute('src', src);
+    });
+  }
+  hydrateShotRefs(document);
+
+  // 2. Tabs & jump buttons
   const tabs = document.querySelectorAll('.tab');
   const panels = document.querySelectorAll('.panel');
   function activateTab(name) {
     tabs.forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
     panels.forEach((p) => p.classList.toggle('active', p.id === 'panel-' + name));
+    window.scrollTo({ top: 0, behavior: 'instant' });
   }
   tabs.forEach((t) => t.addEventListener('click', () => activateTab(t.dataset.tab)));
+  document.querySelectorAll('[data-goto-tab]').forEach((el) => {
+    el.addEventListener('click', () => activateTab(el.dataset.gotoTab));
+  });
 
-  // Copy SHA
-  document.querySelectorAll('.copyable').forEach((el) => {
-    el.addEventListener('click', () => {
-      const v = el.dataset.copy;
-      if (!v) return;
-      navigator.clipboard?.writeText(v).then(() => {
-        const old = el.textContent;
-        el.textContent = '已复制';
-        setTimeout(() => { el.textContent = old; }, 1000);
-      }).catch(() => {});
+  // 3. Copy helper (delegated)
+  function copyText(text, triggerEl, labelText) {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(() => {
+      const old = triggerEl.textContent;
+      triggerEl.textContent = labelText || '已复制';
+      setTimeout(() => { triggerEl.textContent = old; }, 1100);
+    }).catch(() => {});
+  }
+  document.addEventListener('click', (e) => {
+    const copyEl = e.target.closest('.copyable');
+    if (copyEl) {
+      e.stopPropagation();
+      copyText(copyEl.dataset.copy || copyEl.textContent, copyEl, '已复制');
+      return;
+    }
+    const copyBtn = e.target.closest('.copy-block-btn');
+    if (copyBtn) {
+      e.stopPropagation();
+      const pre = copyBtn.closest('.drawer-section')?.querySelector('pre.code-block');
+      if (pre) copyText(pre.textContent, copyBtn, '已复制 ✓');
+    }
+  });
+
+  // 4. Unified Right Slide-Over Detail Drawer
+  const drawer = document.getElementById('drawer');
+  const backdrop = document.getElementById('drawer-backdrop');
+  const drawerTitle = document.getElementById('drawer-title');
+  const drawerTag = document.getElementById('drawer-tag');
+  const drawerBody = document.getElementById('drawer-body');
+  const drawerPrev = document.getElementById('drawer-prev');
+  const drawerNext = document.getElementById('drawer-next');
+  let drawerNavList = [];
+  let drawerNavIdx = -1;
+
+  function syncOverlayLock() {
+    const anyOpen = drawer.classList.contains('open') || lb.classList.contains('open');
+    document.body.classList.toggle('overlay-open', anyOpen);
+  }
+  function updateDrawerNav() {
+    const hasNav = drawerNavList.length > 1 && drawerNavIdx >= 0;
+    drawerPrev.style.display = hasNav ? '' : 'none';
+    drawerNext.style.display = hasNav ? '' : 'none';
+    if (hasNav) {
+      drawerPrev.disabled = drawerNavIdx <= 0;
+      drawerNext.disabled = drawerNavIdx >= drawerNavList.length - 1;
+    }
+  }
+  function showDrawerContent(title, tag, htmlContent, opts) {
+    drawerTitle.textContent = title || '详情';
+    if (tag) {
+      drawerTag.textContent = tag;
+      drawerTag.style.display = '';
+    } else {
+      drawerTag.style.display = 'none';
+    }
+    drawerBody.innerHTML = htmlContent || '';
+    drawerBody.scrollTop = 0;
+    drawer.classList.toggle('wide', Boolean(opts && opts.wide));
+    hydrateShotRefs(drawerBody);
+    drawer.classList.add('open');
+    backdrop.classList.add('open');
+    updateDrawerNav();
+    syncOverlayLock();
+  }
+  function openDrawerFromTrigger(triggerEl) {
+    const id = triggerEl.dataset.drawer;
+    const tpl = document.getElementById('tpl-' + id);
+    if (!tpl) return;
+    const group = triggerEl.dataset.drawerGroup || '';
+    if (group) {
+      drawerNavList = Array.from(document.querySelectorAll('[data-drawer-group="' + CSS.escape(group) + '"]'))
+        .filter((el) => el.style.display !== 'none');
+      drawerNavIdx = drawerNavList.indexOf(triggerEl);
+    } else {
+      drawerNavList = [];
+      drawerNavIdx = -1;
+    }
+    showDrawerContent(triggerEl.dataset.drawerTitle, triggerEl.dataset.drawerTag, tpl.innerHTML, { wide: id === 'plan' });
+  }
+  function closeDrawer() {
+    drawer.classList.remove('open');
+    backdrop.classList.remove('open');
+    syncOverlayLock();
+  }
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-lightbox]')) return;
+    const trigger = e.target.closest('[data-drawer]');
+    if (trigger && !e.target.closest('a')) {
+      e.preventDefault();
+      openDrawerFromTrigger(trigger);
+    }
+  });
+  drawerPrev.addEventListener('click', () => {
+    if (drawerNavIdx > 0) openDrawerFromTrigger(drawerNavList[drawerNavIdx - 1]);
+  });
+  drawerNext.addEventListener('click', () => {
+    if (drawerNavIdx >= 0 && drawerNavIdx < drawerNavList.length - 1) openDrawerFromTrigger(drawerNavList[drawerNavIdx + 1]);
+  });
+  document.getElementById('drawer-close').addEventListener('click', closeDrawer);
+  backdrop.addEventListener('click', closeDrawer);
+
+  // 5. Impact Graph SVG Node & Detail Drawer hooks
+  document.querySelectorAll('[data-impact-target]').forEach((link) => {
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      const target = document.getElementById(link.dataset.impactTarget);
+      if (!target) return;
+      const body = target.querySelector('.fold-body');
+      const title = target.dataset.nodeTitle || target.querySelector('summary')?.textContent || '图谱节点证据';
+      const tag = (target.dataset.nodeKind || 'node') + (target.dataset.nodeChanged === '1' ? ' · 本次修改' : '');
+      drawerNavList = [];
+      drawerNavIdx = -1;
+      showDrawerContent(title, tag, body ? body.innerHTML : target.innerHTML, { wide: false });
+    });
+  });
+  document.querySelectorAll('[data-impact-drawer]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = document.getElementById(btn.dataset.impactDrawer);
+      if (!target) return;
+      const body = target.querySelector('.fold-body');
+      drawerNavList = [];
+      drawerNavIdx = -1;
+      showDrawerContent(btn.dataset.impactDrawerTitle || '图谱详情', '影响图谱', body ? body.innerHTML : target.innerHTML, { wide: true });
     });
   });
 
-  // AC filter & search
-  let activeFilter = 'all';
-  const acItems = Array.from(document.querySelectorAll('.ac-item'));
+  // 6. AC filter & search
+  let activeAcFilter = 'all';
+  const acRows = Array.from(document.querySelectorAll('.ac-row'));
   const acSearch = document.getElementById('ac-search');
+  const acEmpty = document.getElementById('ac-empty');
   function applyAcFilter() {
     const q = (acSearch?.value || '').trim().toLowerCase();
-    acItems.forEach((el) => {
-      const okFilter = activeFilter === 'all' || el.dataset.status === activeFilter;
+    let visible = 0;
+    acRows.forEach((el) => {
+      const okFilter = activeAcFilter === 'all' || el.dataset.status === activeAcFilter;
       const okSearch = !q || (el.dataset.search || '').includes(q);
-      el.style.display = okFilter && okSearch ? '' : 'none';
+      const show = okFilter && okSearch;
+      el.style.display = show ? '' : 'none';
+      if (show) visible++;
     });
+    if (acEmpty && acRows.length) acEmpty.style.display = visible ? 'none' : '';
   }
   document.querySelectorAll('[data-ac-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      activeFilter = btn.dataset.acFilter;
+      activeAcFilter = btn.dataset.acFilter;
       document.querySelectorAll('[data-ac-filter]').forEach((b) => b.classList.toggle('active', b === btn));
       applyAcFilter();
     });
   });
   acSearch?.addEventListener('input', applyAcFilter);
-  document.getElementById('ac-expand-all')?.addEventListener('click', () => acItems.forEach((d) => { if (d.style.display !== 'none') d.open = true; }));
-  document.getElementById('ac-collapse-all')?.addEventListener('click', () => acItems.forEach((d) => { d.open = false; }));
 
-  // Log search & expand/collapse
-  const logItems = Array.from(document.querySelectorAll('.log-searchable'));
+  // 7. Review & Log filter & search
+  let activeLogFilter = 'all';
+  const logRows = Array.from(document.querySelectorAll('.log-row'));
   const logSearch = document.getElementById('log-search');
-  logSearch?.addEventListener('input', () => {
-    const q = logSearch.value.trim().toLowerCase();
-    logItems.forEach((el) => {
-      el.style.display = !q || (el.dataset.search || '').includes(q) ? '' : 'none';
+  const logEmpty = document.getElementById('log-empty');
+  function applyLogFilter() {
+    const q = (logSearch?.value || '').trim().toLowerCase();
+    let visible = 0;
+    logRows.forEach((el) => {
+      const okFilter = activeLogFilter === 'all' || el.dataset.logKind === activeLogFilter;
+      const okSearch = !q || (el.dataset.search || '').includes(q);
+      const show = okFilter && okSearch;
+      el.style.display = show ? '' : 'none';
+      if (show) visible++;
+    });
+    if (logEmpty && logRows.length) logEmpty.style.display = visible ? 'none' : '';
+  }
+  document.querySelectorAll('[data-log-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeLogFilter = btn.dataset.logFilter;
+      document.querySelectorAll('[data-log-filter]').forEach((b) => b.classList.toggle('active', b === btn));
+      applyLogFilter();
     });
   });
-  document.getElementById('log-expand-all')?.addEventListener('click', () => logItems.forEach((d) => { if (d.style.display !== 'none') d.open = true; }));
-  document.getElementById('log-collapse-all')?.addEventListener('click', () => logItems.forEach((d) => { d.open = false; }));
+  logSearch?.addEventListener('input', applyLogFilter);
 
-  // Lightbox
-  const lbMeta = ${JSON.stringify(lightboxPayload)};
+  // 8. Full-screen Screenshot Lightbox (delegated so Drawer thumbnails work too)
+  const lbMeta = ${safeJsonForScript(lightboxPayload)};
   const lb = document.getElementById('lightbox');
   const lbImg = document.getElementById('lb-img');
   const lbTitle = document.getElementById('lb-title');
@@ -894,41 +1352,68 @@ pre.code-block{margin:0;padding:12px;background:#0f172a;color:#e2e8f0;border-rad
   const lbStage = document.getElementById('lb-stage');
   let lbIdx = -1;
 
-  function findImgSrcById(id) {
-    const host = document.querySelector('[data-lightbox="' + CSS.escape(id) + '"] img');
-    return host ? host.getAttribute('src') : '';
-  }
   function openLightbox(id) {
     const idx = lbMeta.findIndex((x) => x.id === id);
     if (idx < 0) return;
     lbIdx = idx;
     renderLightbox();
     lb.classList.add('open');
+    syncOverlayLock();
+  }
+  function closeLightbox() {
+    lb.classList.remove('open');
+    syncOverlayLock();
   }
   function renderLightbox() {
     const item = lbMeta[lbIdx];
     if (!item) return;
-    lbImg.src = findImgSrcById(item.id);
+    lbImg.src = shotSrcMap.get(item.id) || '';
     lbTitle.textContent = (lbIdx + 1) + ' / ' + lbMeta.length + ' · ' + item.title;
-    lbCap.textContent = [item.caption, item.route].filter(Boolean).join(' · ');
+    lbCap.textContent = '';
+    const infoParts = [item.caption, item.route, item.size].filter(Boolean);
+    if (infoParts.length) {
+      const span = document.createElement('span');
+      span.textContent = infoParts.join(' · ');
+      lbCap.appendChild(span);
+    }
+    if (item.attachmentUrl) {
+      const a = document.createElement('a');
+      a.href = item.attachmentUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = '打开原始附件 ↗';
+      lbCap.appendChild(a);
+    }
     lbStage.classList.remove('actual');
   }
-  document.querySelectorAll('[data-lightbox]').forEach((el) => {
-    el.addEventListener('click', (e) => {
+  document.addEventListener('click', (e) => {
+    const lbEl = e.target.closest('[data-lightbox]');
+    if (lbEl) {
+      e.preventDefault();
       e.stopPropagation();
-      openLightbox(el.dataset.lightbox);
-    });
+      openLightbox(lbEl.dataset.lightbox);
+    }
   });
-  document.getElementById('lb-close')?.addEventListener('click', () => lb.classList.remove('open'));
-  document.getElementById('lb-prev')?.addEventListener('click', () => { if (lbMeta.length) { lbIdx = (lbIdx - 1 + lbMeta.length) % lbMeta.length; renderLightbox(); } });
-  document.getElementById('lb-next')?.addEventListener('click', () => { if (lbMeta.length) { lbIdx = (lbIdx + 1) % lbMeta.length; renderLightbox(); } });
-  document.getElementById('lb-zoom')?.addEventListener('click', () => lbStage.classList.toggle('actual'));
-  lb?.addEventListener('click', (e) => { if (e.target === lb || e.target === lbStage) lb.classList.remove('open'); });
+  document.getElementById('lb-close').addEventListener('click', closeLightbox);
+  document.getElementById('lb-prev').addEventListener('click', () => {
+    if (lbMeta.length) { lbIdx = (lbIdx - 1 + lbMeta.length) % lbMeta.length; renderLightbox(); }
+  });
+  document.getElementById('lb-next').addEventListener('click', () => {
+    if (lbMeta.length) { lbIdx = (lbIdx + 1) % lbMeta.length; renderLightbox(); }
+  });
+  document.getElementById('lb-zoom').addEventListener('click', () => lbStage.classList.toggle('actual'));
+  lb.addEventListener('click', (e) => { if (e.target === lb || e.target === lbStage) closeLightbox(); });
+
   document.addEventListener('keydown', (e) => {
-    if (!lb.classList.contains('open')) return;
-    if (e.key === 'Escape') lb.classList.remove('open');
-    else if (e.key === 'ArrowLeft') document.getElementById('lb-prev')?.click();
-    else if (e.key === 'ArrowRight') document.getElementById('lb-next')?.click();
+    if (lb.classList.contains('open')) {
+      if (e.key === 'Escape') closeLightbox();
+      else if (e.key === 'ArrowLeft') document.getElementById('lb-prev').click();
+      else if (e.key === 'ArrowRight') document.getElementById('lb-next').click();
+      return;
+    }
+    if (drawer.classList.contains('open')) {
+      if (e.key === 'Escape') closeDrawer();
+    }
   });
 })();
 </script>
@@ -936,7 +1421,7 @@ pre.code-block{margin:0;padding:12px;background:#0f172a;color:#e2e8f0;border-rad
 </html>`;
 
   const byteSize = Buffer.byteLength(html, 'utf8');
-  return { html, byteSize, warnings, embeddedImages: screenshots.filter((s) => s.dataUri).length, totalScreenshots: screenshots.length };
+  return { html, byteSize, warnings, embeddedImages: embeddedShots.length, totalScreenshots: screenshots.length };
 }
 
 const args = parseArgs(process.argv.slice(2));

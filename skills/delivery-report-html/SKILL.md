@@ -14,7 +14,11 @@ description: 将多角色研发交付结果（需求目标、Plan、影响范围
 2. **绝不手写 HTML/CSS**：禁止靠 LLM 临时拼写数百行 HTML 代码；必须将交付数据整理为结构化 JSON，调用同目录脚本 `scripts/build-delivery-report.mjs` 渲染，保证每份报告风格、配色、交互与安全脱敏 100% 稳定一致。
 3. **只汇总最终验收版本（Final SHA）**：多轮返工时，只采集最终通过版本对应的 Plan、审查结论、QA 报告、关键 UI 截图与核心日志，禁止把历史废弃轮次的十几 MB 旧日志全量塞进报告。
 4. **严格控制体积（≤ 8 MB）与安全脱敏**：为保证打开流畅与产物稳定，脚本自动将总报告控制在 8 MB 安全线内，自动跳过敏感配置文件（如 `appsettings*.json`、`.env*`、`storageState*.json`）并对全部文本执行凭据二次脱敏。**正常业务页面的回归截图无需打马赛克**，保持清晰对人类可见。
-5. **交互清晰、首屏 30 秒可审完**：默认展示顶部交付结论卡 + PR 直达入口 + 精简摘要；完整 Plan、每条 AC 的详细步骤/证据、审查明细与运行日志默认折叠（点击展开），UI 截图支持点击全屏灯箱放大。
+5. **视觉优先、概要为主、详情全进抽屉（首屏 30 秒可审完）**：
+   - 顶部仅保留单行紧凑结论头（结论徽章 + 标题 + PR 直达按钮 +「概况/待处理」抽屉入口）与 4 个 Tab；如有 `attentionBanner`，仅在顶部展示单行截断提醒条，点击「查看详情」滑出右侧详情抽屉；
+   - **首屏与各 Tab 只展示概要和图**：首屏展示 4 张可点击 KPI 概要卡、精选 UI 回归截图速览（前 6 张）、交互式 SVG 影响关系图、紧凑 PR 条，以及「需求范围 / 系统影响 / 实施方案」3 张极简概要入口卡；
+   - **所有长文本与明细全部收进右侧滑出详情抽屉（或折叠块）**：完整 Scope/影响列表、完整 Plan 原文、每条 AC 的入口/步骤/预期/实际/API 证据、审查 Finding 说明、完整脱敏日志、以及 SVG 影响图的明细表与节点回执均默认不铺平在页面中，点击条目或图谱节点即可在右侧抽屉查看（支持上一条/下一条切换与一键复制），UI 截图支持点击全屏灯箱放大（含说明/路由/缩放/左右切图）。
+   - **写作精炼要求**：生成 `report-data.json` 时，`title`、`verdictNote`、`acMatrix[].feature`、`screenshots[].title`、`reviewFindings[].title`、`logs[].title` 均应简明扼要（单行可读），将详尽上下文放入对应的 `detail` / `steps` / `actual` / `fullText` / `content` 字段，由详情抽屉承载。
 
 ---
 
@@ -63,7 +67,7 @@ node <skill-dir>/scripts/build-delivery-report.mjs \
 
 ## 图谱结果写入与核验
 
-将实际修改、直接潜在影响和间接潜在影响分类写入现有 impact.backend/database/frontend/adjacent 字符串数组，含调用链、代码位置、影响原因与回归验证状态。在 plan.fullText 保留原 Plan 并追加图谱版本、查询回执和关系证据；覆盖不足时保留原待办并追加 attentionBanner.items。关系已核实不等于回归通过。交付前检查这些内容已实际显示在 HTML 中。必须按 references/impact-graph-schema.md 填写 impactGraphs；脚本生成内嵌 SVG 与同源明细，点击节点查看证据，离线可用，不依赖 CDN。
+将实际修改、直接潜在影响和间接潜在影响分类写入现有 impact.backend/database/frontend/adjacent 字符串数组，含调用链、代码位置、影响原因与回归验证状态。在 plan.fullText 保留原 Plan 并追加图谱版本、查询回执和关系证据；覆盖不足时保留原待办并追加 attentionBanner.items。关系已核实不等于回归通过。交付前检查这些内容均可在 HTML 对应详情抽屉或折叠区中完整查看。必须按 references/impact-graph-schema.md 填写 impactGraphs；脚本生成内嵌 SVG 与默认折叠/抽屉可查的同源明细，点击图中节点可在右侧详情抽屉查看证据，离线可用，不依赖 CDN。
 
 ## SVG 影响图与脚本核验
 

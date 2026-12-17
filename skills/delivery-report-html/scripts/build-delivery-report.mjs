@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { renderImpactGraphs } from './render-impact-graphs.mjs';
+import { renderBlastRadius } from './render-blast-radius.mjs';
 
 const DEFAULT_MAX_BYTES = 0; // 0 = no hard screenshot drop limit; pass --max-bytes to enforce a ceiling
 const MAX_LOG_CHARS = 24_000;
@@ -538,35 +539,26 @@ function buildHtml(data, baseDir, maxBytes) {
   );
 
   const impactGraphsList = Array.isArray(data.impactGraphs) ? data.impactGraphs : [];
-  const graphSwitchHtml =
+  const graphFilterBarHtml =
     impactGraphsList.length > 1
-      ? `<div class="filter-group" id="graph-switcher">
-          <button type="button" class="pill active" data-graph-idx="all">全部图谱</button>
+      ? `<div class="filter-group" style="margin-bottom:12px;">
+          <button type="button" class="pill active" data-graph-filter="all">全部图谱</button>
           ${impactGraphsList
             .map(
-              (g, i) => `<button type="button" class="pill" data-graph-idx="${i}">${g.kind === 'backend' ? '后端 API' : '前端页面'}</button>`
+              (g, i) => `<button type="button" class="pill" data-graph-filter="${escapeHtml(g.kind)}-${i}" data-graph-kind="${escapeHtml(g.kind)}">${g.kind === 'backend' ? '后端 API 调用链' : '前端页面使用链'}</button>`
             )
             .join('')}
         </div>`
       : '';
 
-  const impactHeroHtml = `<div class="impact-hero">
-    <div class="card card-compact impact-summary-bar" data-drawer="impact" data-drawer-title="系统影响范围明细" data-drawer-tag="Impact">
-      <div class="impact-bar-top">
-        <div class="head-left">
-          <h3 style="margin:0;font-size:14.5px;">影响范围</h3>
-          ${impactCols.map((c) => `<span class="chip">${escapeHtml(c.key)} ${c.items.length}</span>`).join('')}
-          ${impactTotalCount === 0 ? '<span class="muted" style="font-size:12px;">未登记文本影响项</span>' : ''}
-        </div>
-        <div class="head-left">
-          ${graphSwitchHtml}
-          <span class="link-btn">影响明细 →</span>
-        </div>
-      </div>
-      ${impactPreviewItems.length ? `<div class="impact-bar-preview">${impactPreviewItems.map((t) => `<span class="impact-preview-chip">${escapeHtml(redactText(t))}</span>`).join('')}</div>` : ''}
-    </div>
-    <div id="impact-graphs-wrap">${impactGraphsHtml}</div>
-  </div>`;
+  registerDrawer(
+    'impact-graphs',
+    `${graphFilterBarHtml}<div class="impact-graphs-drawer-wrap">${impactGraphsHtml}</div>`
+  );
+
+  const blast = renderBlastRadius(data.blastRadius, data, { hasImpactGraphs: impactGraphsList.length > 0 });
+  for (const t of blast.templates) registerDrawer(t.id, t.html);
+  const impactHeroHtml = blast.sectionHtml;
 
   const plan = data.plan || {};
   const planBullets = plan.summaryBullets || [];
@@ -979,12 +971,31 @@ h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;white-space:now
 .flow-stage-num-info{background:var(--accent-bg);color:var(--accent);border:1px solid var(--accent-bd)}
 .flow-stage-title{margin:0;font-size:14px;font-weight:700;color:var(--text)}
 .flow-stage-note{font-size:12.5px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.impact-hero{margin-bottom:14px}
-.impact-summary-bar{cursor:pointer;margin-bottom:10px;transition:border-color .15s}
-.impact-summary-bar:hover{border-color:#93c5fd}
-.impact-bar-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.impact-bar-preview{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-.impact-preview-chip{font-size:12px;color:var(--text-2);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:3px 8px;max-width:560px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Blast Radius Radar + Core Evidence Hero */
+.blast-card{padding:14px 16px}
+.blast-grid{display:grid;grid-template-columns:minmax(310px,45%) 1fr;gap:16px;align-items:center}
+@media (max-width:880px){.blast-grid{grid-template-columns:1fr}}
+.blast-radar-col{display:flex;flex-direction:column;align-items:center;justify-content:center;background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:10px 8px 8px}
+.radar-svg{width:100%;max-width:440px;height:auto;display:block}
+.radar-axis-group{cursor:pointer}
+.radar-axis-group:hover .radar-dot{r:6.5}
+.radar-axis-group:hover .radar-label{fill:var(--accent)}
+.blast-radar-hint{font-size:11.5px;color:var(--muted);margin-top:2px}
+.blast-facts-col{display:flex;flex-direction:column;gap:10px;min-width:0}
+.blast-what{font-size:13px;color:var(--text-2);background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 11px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.blast-subhead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:700;color:var(--muted);flex-wrap:wrap}
+.sf-list{display:flex;flex-direction:column;gap:6px}
+.sf-row{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);cursor:pointer;transition:border-color .14s,background .14s}
+.sf-row:hover{border-color:#93c5fd;background:#f8fbff}
+.sf-claim{flex:1;min-width:0;font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.blast-pills{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media (max-width:560px){.blast-pills{grid-template-columns:1fr}}
+.blast-pill{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);cursor:pointer;transition:border-color .14s,background .14s;color:var(--text)}
+.blast-pill:hover{border-color:#93c5fd;background:var(--accent-bg)}
+.blast-pill-err{background:var(--err-bg);border-color:var(--err-bd)}
+.blast-pill-k{font-size:12px;color:var(--muted);font-weight:600}
+.blast-pill-v{font-size:13px;font-weight:700;margin-left:auto}
+.drawer-back-bar{margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border)}
 .pr-drawer-item{padding-bottom:14px;border-bottom:1px solid var(--border)}
 .pr-drawer-item:last-child{border-bottom:0;padding-bottom:0}
 .featured-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
@@ -1376,10 +1387,10 @@ ${drawerTemplates.join('\n')}
     syncOverlayLock();
   }
   function openDrawerFromTrigger(triggerEl) {
-    const id = triggerEl.dataset.drawer;
+    const id = triggerEl.getAttribute('data-drawer');
     const tpl = document.getElementById('tpl-' + id);
     if (!tpl) return;
-    const group = triggerEl.dataset.drawerGroup || '';
+    const group = triggerEl.getAttribute('data-drawer-group') || '';
     if (group) {
       drawerNavList = Array.from(document.querySelectorAll('[data-drawer-group="' + CSS.escape(group) + '"]'))
         .filter((el) => el.style.display !== 'none');
@@ -1388,7 +1399,23 @@ ${drawerTemplates.join('\n')}
       drawerNavList = [];
       drawerNavIdx = -1;
     }
-    showDrawerContent(triggerEl.dataset.drawerTitle, triggerEl.dataset.drawerTag, tpl.innerHTML, { wide: id === 'plan' });
+    showDrawerContent(
+      triggerEl.getAttribute('data-drawer-title'),
+      triggerEl.getAttribute('data-drawer-tag'),
+      tpl.innerHTML,
+      { wide: id === 'plan' || id === 'impact-graphs' || id === 'br-risks' }
+    );
+  }
+  function openImpactGraphsDrawer(preferredKind) {
+    const tpl = document.getElementById('tpl-impact-graphs');
+    if (!tpl) return;
+    drawerNavList = [];
+    drawerNavIdx = -1;
+    showDrawerContent('API / 页面调用链图谱（静态溯源）', '调用链图谱', tpl.innerHTML, { wide: true });
+    if (preferredKind && preferredKind !== 'all') {
+      const targetBtn = drawerBody.querySelector('[data-graph-kind="' + CSS.escape(preferredKind) + '"]');
+      if (targetBtn) targetBtn.click();
+    }
   }
   function closeDrawer() {
     drawer.classList.remove('open');
@@ -1397,10 +1424,23 @@ ${drawerTemplates.join('\n')}
   }
   document.addEventListener('click', (e) => {
     if (e.target.closest('[data-lightbox]')) return;
+    const graphTrigger = e.target.closest('[data-open-impact-graphs]');
+    if (graphTrigger) {
+      e.preventDefault();
+      e.stopPropagation();
+      openImpactGraphsDrawer(graphTrigger.getAttribute('data-open-impact-graphs'));
+      return;
+    }
     const trigger = e.target.closest('[data-drawer]');
     if (trigger && !e.target.closest('a')) {
       e.preventDefault();
       openDrawerFromTrigger(trigger);
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.closest('.radar-axis-group')) {
+      e.preventDefault();
+      openDrawerFromTrigger(e.target.closest('.radar-axis-group'));
     }
   });
   drawerPrev.addEventListener('click', () => {
@@ -1412,39 +1452,46 @@ ${drawerTemplates.join('\n')}
   document.getElementById('drawer-close').addEventListener('click', closeDrawer);
   backdrop.addEventListener('click', closeDrawer);
 
-  // 5. Impact Graph SVG Node & Detail Drawer hooks
-  document.querySelectorAll('[data-impact-target]').forEach((link) => {
-    link.addEventListener('click', (e) => {
-      e.preventDefault();
-      const target = document.getElementById(link.dataset.impactTarget);
-      if (!target) return;
-      const body = target.querySelector('.fold-body');
-      const title = target.dataset.nodeTitle || target.querySelector('summary')?.textContent || '图谱节点证据';
-      const tag = (target.dataset.nodeKind || 'node') + (target.dataset.nodeChanged === '1' ? ' · 本次修改' : '');
-      drawerNavList = [];
-      drawerNavIdx = -1;
-      showDrawerContent(title, tag, body ? body.innerHTML : target.innerHTML, { wide: false });
-    });
-  });
-  document.querySelectorAll('[data-impact-drawer]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = document.getElementById(btn.dataset.impactDrawer);
-      if (!target) return;
-      const body = target.querySelector('.fold-body');
-      drawerNavList = [];
-      drawerNavIdx = -1;
-      showDrawerContent(btn.dataset.impactDrawerTitle || '图谱详情', '影响图谱', body ? body.innerHTML : target.innerHTML, { wide: true });
-    });
-  });
-  document.querySelectorAll('#graph-switcher [data-graph-idx]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
+  // 5. Impact Graph SVG Node, Filter & Back-Navigation hooks (delegated for drawer rendering)
+  document.addEventListener('click', (e) => {
+    const filterBtn = e.target.closest('[data-graph-filter]');
+    if (filterBtn && drawerBody.contains(filterBtn)) {
       e.stopPropagation();
-      const idx = btn.dataset.graphIdx;
-      document.querySelectorAll('#graph-switcher [data-graph-idx]').forEach((b) => b.classList.toggle('active', b === btn));
-      document.querySelectorAll('#impact-graphs-wrap .impact-card').forEach((card, i) => {
-        card.style.display = idx === 'all' || String(i) === idx ? '' : 'none';
+      const val = filterBtn.getAttribute('data-graph-filter');
+      drawerBody.querySelectorAll('[data-graph-filter]').forEach((b) => b.classList.toggle('active', b === filterBtn));
+      drawerBody.querySelectorAll('.impact-card').forEach((card, i) => {
+        const key = (card.querySelector('h3')?.textContent?.includes('前端') ? 'frontend' : 'backend') + '-' + i;
+        card.style.display = val === 'all' || val === key ? '' : 'none';
       });
-    });
+      return;
+    }
+    const nodeLink = e.target.closest('[data-impact-target]');
+    if (nodeLink) {
+      e.preventDefault();
+      const targetId = nodeLink.getAttribute('data-impact-target');
+      const target = drawerBody.querySelector('#' + CSS.escape(targetId)) || document.getElementById(targetId);
+      if (!target) return;
+      const body = target.querySelector('.fold-body');
+      const title = target.getAttribute('data-node-title') || target.querySelector('summary')?.textContent || '图谱节点证据';
+      const tag = (target.getAttribute('data-node-kind') || 'node') + (target.getAttribute('data-node-changed') === '1' ? ' · 本次修改' : '');
+      const backBar = '<div class="drawer-back-bar"><button type="button" class="btn btn-sm" data-open-impact-graphs="all">← 返回调用链图谱</button></div>';
+      drawerNavList = [];
+      drawerNavIdx = -1;
+      showDrawerContent(title, tag, backBar + (body ? body.innerHTML : target.innerHTML), { wide: false });
+      return;
+    }
+    const detailBtn = e.target.closest('[data-impact-drawer]');
+    if (detailBtn) {
+      e.preventDefault();
+      const targetId = detailBtn.getAttribute('data-impact-drawer');
+      const target = drawerBody.querySelector('#' + CSS.escape(targetId)) || document.getElementById(targetId);
+      if (!target) return;
+      const body = target.querySelector('.fold-body');
+      const backBar = '<div class="drawer-back-bar"><button type="button" class="btn btn-sm" data-open-impact-graphs="all">← 返回调用链图谱</button></div>';
+      drawerNavList = [];
+      drawerNavIdx = -1;
+      showDrawerContent(detailBtn.getAttribute('data-impact-drawer-title') || '图谱详情', '影响图谱', backBar + (body ? body.innerHTML : target.innerHTML), { wide: true });
+    }
   });
 
   // 6. AC filter & search

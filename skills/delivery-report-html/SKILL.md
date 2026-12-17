@@ -16,7 +16,7 @@ description: 将多角色研发交付结果（需求目标、Plan、影响范围
 4. **不限制截图数量，严格安全脱敏**：截图数量完全由业务复杂度和实际 UI 操作过程自然决定（可少可多，不按张数截断、也不因默认体积上限丢弃流程画面；仅在显式传入 `--max-bytes` 时启用体积预算）；脚本自动跳过敏感配置文件（如 `appsettings*.json`、`.env*`、`storageState*.json`）并对全部文本执行凭据二次脱敏。**正常业务页面的回归截图无需打马赛克**，保持清晰对人类可见。
 5. **视觉优先、概要为主、详情全进抽屉（首屏 30 秒可审完）**：
    - 顶部仅保留单行紧凑结论头（结论徽章 + 标题 + PR 直达按钮 +「概况/待处理」抽屉入口）与 4 个 Tab；如有 `attentionBanner`，仅在顶部展示单行截断提醒条，点击「查看详情」滑出右侧详情抽屉；
-   - **首屏与各 Tab 极致简洁、凸显「影响范围」与「测试内容」（不限制截图数量）**：首屏依次呈现 4 张可点击 KPI 概要卡、**影响范围焦点区**（4 维影响摘要条 + 可切换交互式 SVG 影响关系图）、**测试验证流程焦点区**（横向步骤链 + 各验收环节代表画面），底部收口为「需求范围 / 实施方案 / 仓库与 PR」3 张极简入口卡；`测试流程` Tab 按验收步骤完整保留全部实测画面，不设固定张数，画面数量完全随业务复杂度与实际 UI 操作过程自然决定；
+   - **首屏与各 Tab 极致简洁、凸显「爆炸半径雷达图」与「测试内容」（不限制截图数量）**：首屏依次呈现 4 张可点击 KPI 概要卡、**影响范围与爆炸半径焦点区**（左侧 6 维纯离线 SVG 雷达图 + 右侧 L1–L5 关键安全事实/风险/已排除/合并前验证速览，原有后端/前端 SVG 调用链图谱收进右侧宽抽屉供下钻查看）、**测试验证流程焦点区**（横向步骤链 + 各验收环节代表画面），底部收口为「需求范围 / 实施方案 / 仓库与 PR」3 张极简入口卡；`测试流程` Tab 按验收步骤完整保留全部实测画面，不设固定张数，画面数量完全随业务复杂度与实际 UI 操作过程自然决定；
    - **所有长文本与明细全部收进右侧滑出详情抽屉（或折叠块）**：完整 Scope/影响列表、完整 Plan 原文、每条 AC 的入口/步骤/预期/实际/API 证据、审查 Finding 说明、完整脱敏日志、以及 SVG 影响图的明细表与节点回执均默认不铺平在页面中，点击条目、流程步骤或图谱节点即可在右侧抽屉查看（支持上一条/下一条切换与一键复制），过程画面支持点击全屏灯箱按步骤前后切换放大。
    - **写作精炼要求**：生成 `report-data.json` 时，`title`、`verdictNote`、`acMatrix[].feature`、`screenshots[].title`、`reviewFindings[].title`、`logs[].title` 均应简明扼要（单行可读），`acMatrix[].screenshotIds` 应按测试执行顺序关联对应过程画面，`screenshots[].group` 按测试流程阶段命名，将详尽上下文放入对应的 `detail` / `steps` / `actual` / `fullText` / `content` 字段，由详情抽屉承载。
 
@@ -32,10 +32,9 @@ description: 将多角色研发交付结果（需求目标、Plan、影响范围
 - **动态验收**：`test-report.md` 及 `qa-evidence/` 中的最终轮截图与脱敏日志（如存在 `.zip` 证据包，渲染脚本也支持直接从 `.zip` 内提取指定条目）；
 - **PR 交付**：`delivery-report.md`（PR 链接、源/目标分支、最终 SHA、CI 状态、是否存在目标分支合并冲突提示）。
 
-### Step 1a：project-knowledge 图谱影响分析（必做）
-以各仓库 Base SHA → Final SHA 实际 diff 为起点，遵循 project-knowledge Skill，通过当前已配置的 graphify MCP 定位修改文件/类/方法节点并获取上下游调用和依赖。后端必须反向追溯到现有 API 并确认 HTTP 方法及完整路由；前端必须反向追溯到页面、路由和页面中的具体功能。两跳只是初始查询，继续到入口或明确记录未完成原因，不能只取单条最短路径。project-knowledge 是查询规范，graphify 是服务，无需引入第二套图谱。
-
-执行及回执要求见 [references/graph-impact-analysis.md](./references/graph-impact-analysis.md)。优先复用覆盖最终 diff 且带真实 MCP 回执的证据；diff 或基线变化后补查。不得仅凭文件名推测关系。无法查询、节点缺失、图谱版本未知/过期或结果截断时，继续源码分析并标注“不完整”，不能写成“无影响”。不得自行重建图谱或改服务配置。
+### Step 1a：图谱溯源 + Blast Radius 6 维爆炸半径与 L1–L5 实证（必做）
+1. **图谱静态溯源**：以各仓库 Base SHA → Final SHA 实际 diff 为起点，遵循 project-knowledge Skill，通过当前已配置的 graphify MCP 定位修改文件/类/方法节点并获取上下游调用和依赖。后端必须反向追溯到现有 API 并确认 HTTP 方法及完整路由；前端必须反向追溯到页面、路由和页面中的具体功能。两跳只是初始查询，继续到入口或明确记录未完成原因，不能只取单条最短路径。执行及回执要求见 [references/graph-impact-analysis.md](./references/graph-impact-analysis.md)。
+2. **Blast Radius 爆炸半径与 L1–L5 实证**：严格遵循 [references/blast-radius-analysis.md](./references/blast-radius-analysis.md)，不仅列出 grep 调用方，更要排查**非 Grep 隐性影响**（JSON 契约、DB 字段与历史空值、三方库源码/锁定版本/补丁、微任务与组件卸载清理、Feature Flag、跨服务/三层外下游）。找出决定变更安全性的 1–3 个**关键事实**，通过真实代码/脚本或运行环境验证达到尽可能高的证据等级（`L1`–`L5`，无法证明必须显式标 `UNPROVEN`，严禁仅靠 L1 口头声明放行），整理为 `blastRadius`（6 维雷达评分 + 关键安全事实 + 确认风险 + 已排除风险 + 合并前最低成本验证脚本）写入 `report-data.json`。
 
 ### Step 2：组装结构化 `report-data.json`
 按 [references/schema-and-style-guide.md](./references/schema-and-style-guide.md) 的 JSON Schema 写入 `report-data.json`，确保：
@@ -73,4 +72,4 @@ node <skill-dir>/scripts/build-delivery-report.mjs \
 
 读取 [references/impact-graph-schema.md](./references/impact-graph-schema.md)。后端图覆盖 API → 方法调用链 → 修改方法，前端图覆盖页面 → 具体功能 → 组件使用链 → 修改组件。所有图谱关系由真实查询回执支持，源码补证保留位置及说明；不能用示例节点冒充真实结果。分析反向追溯，图中箭头保留真实调用/使用方向。检查接口实现和 DI、组件实际渲染及 props 条件，分别描述潜在影响与最终回归验证。
 
-每个修改点均应有入口路径或覆盖缺口；无路径不等于无影响。图谱版本未知/不匹配时必须标 partial。追溯完成仅表示声明范围的静态追溯完成，不代表测试通过。超出展示预算时生成有依据的精简子图并明示省略，不能静默截断。修改脚本后运行 node <skill-dir>/scripts/test-impact-graphs.mjs。
+每个修改点均应有入口路径或覆盖缺口；无路径不等于无影响。图谱版本未知/不匹配时必须标 partial。追溯完成仅表示声明范围的静态追溯完成，不代表测试通过。超出展示预算时生成有依据的精简子图并明示省略，不能静默截断。修改脚本后运行 `node --test <skill-dir>/scripts/test-impact-graphs.mjs <skill-dir>/scripts/test-blast-radius.mjs`。

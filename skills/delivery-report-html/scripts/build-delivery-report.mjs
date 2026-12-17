@@ -9,7 +9,8 @@
  * - All verbose text, full Plan, AC steps/evidence, review findings, logs & graph details
  *   live in a unified Right Slide-Over Detail Drawer (or collapsed <details>)
  * - Zero Base64 image duplication: each embedded image is stored once and hydrated by reference
- * - Pure-Node ZIP entry reader, sensitive filename blocklist, credential redaction, <= 8 MB budget
+ * - No hardcoded screenshot count limit: embeds all flow screenshots (optional --max-bytes cap)
+ * - Pure-Node ZIP entry reader, sensitive filename blocklist, credential redaction
  */
 
 import fs from 'node:fs';
@@ -17,7 +18,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { renderImpactGraphs } from './render-impact-graphs.mjs';
 
-const DEFAULT_MAX_BYTES = 8 * 1024 * 1024; // 8 MB safety ceiling (< 10 MB attachment limit)
+const DEFAULT_MAX_BYTES = 0; // 0 = no hard screenshot drop limit; pass --max-bytes to enforce a ceiling
 const MAX_LOG_CHARS = 24_000;
 
 const BLOCKED_FILENAME_RE = /(?:^|[\\/])(?:\.env(?:\.|$)|appsettings[^\\/]*\.json$|storage[-_]?state[^\\/]*\.json$|.*(?:secret|credential|cookie|private[-_]?key|id_rsa).*|\S+\.(?:pem|key|pfx|p12))$/i;
@@ -28,10 +29,10 @@ function parseArgs(argv) {
     const k = argv[i];
     if (k === '--input' || k === '-i') args.input = argv[++i];
     else if (k === '--output' || k === '-o') args.output = argv[++i];
-    else if (k === '--max-bytes') args.maxBytes = Number(argv[++i]) || DEFAULT_MAX_BYTES;
+    else if (k === '--max-bytes') args.maxBytes = Number(argv[++i]) || 0;
   }
   if (!args.input || !args.output) {
-    console.error('Usage: node build-delivery-report.mjs --input <report-data.json> --output <report.html> [--max-bytes 8388608]');
+    console.error('Usage: node build-delivery-report.mjs --input <report-data.json> --output <report.html> [--max-bytes 0]');
     process.exit(2);
   }
   return args;
@@ -255,10 +256,11 @@ function buildHtml(data, baseDir, maxBytes) {
   const warnings = [];
   const impactGraphsHtml = renderImpactGraphs(data.impactGraphs);
   const impactGraphCount = Array.isArray(data.impactGraphs) ? data.impactGraphs.length : 0;
-  const imageBudget = Math.max(1024 * 1024, maxBytes - 900 * 1024);
+  const enforceBudget = Number.isFinite(maxBytes) && maxBytes > 0;
+  const imageBudget = enforceBudget ? Math.max(1024 * 1024, maxBytes - 900 * 1024) : Infinity;
   let usedImageBytes = 0;
 
-  // 1. Resolve screenshots within budget
+  // 1. Resolve all screenshots (no count limit; only enforce budget when --max-bytes > 0)
   const screenshots = [];
   const screenshotMap = new Map();
   for (const raw of data.screenshots || []) {
@@ -268,12 +270,12 @@ function buildHtml(data, baseDir, maxBytes) {
     try {
       const resolved = resolveBinaryAsset(raw, baseDir);
       if (resolved) {
-        if (usedImageBytes + resolved.bytes <= imageBudget) {
+        if (!enforceBudget || usedImageBytes + resolved.bytes <= imageBudget) {
           usedImageBytes += resolved.bytes;
           embedded = resolved;
         } else {
-          skippedReason = `超出报告体积预算（${formatKB(imageBudget)}），请查看原始附件`;
-          warnings.push(`Screenshot "${raw.title || id}" omitted due to size budget`);
+          skippedReason = `超出显式指定的体积上限（${formatKB(imageBudget)}），请查看原始附件`;
+          warnings.push(`Screenshot "${raw.title || id}" omitted due to explicit --max-bytes budget`);
         }
       }
     } catch (err) {
@@ -423,22 +425,22 @@ function buildHtml(data, baseDir, maxBytes) {
         .join('<span class="flow-arrow" aria-hidden="true">→</span>')}</div>`
     : '';
 
-  // Pick representative visuals across linked ACs first so the overview reflects the test flow
+  // Show representative visuals for every AC step on overview (no fixed count cap);
+  // if no AC links screenshots, show all embedded flow visuals directly.
   const pickedFlowShots = [];
   const pickedIds = new Set();
   for (const ac of acList) {
     for (const sid of ac.screenshotIds || []) {
       const s = screenshotMap.get(sid);
-      if (s && s.dataUri && !pickedIds.has(s.id) && pickedFlowShots.length < 6) {
+      if (s && s.dataUri && !pickedIds.has(s.id)) {
         pickedIds.add(s.id);
         pickedFlowShots.push(s);
         break;
       }
     }
   }
-  for (const s of embeddedShots) {
-    if (pickedFlowShots.length >= 6) break;
-    if (!pickedIds.has(s.id)) {
+  if (!pickedFlowShots.length) {
+    for (const s of embeddedShots) {
       pickedIds.add(s.id);
       pickedFlowShots.push(s);
     }
@@ -626,7 +628,6 @@ function buildHtml(data, baseDir, maxBytes) {
 
       const inlineThumbs = linkedShots
         .filter((s) => s.dataUri)
-        .slice(0, 3)
         .map(
           (s) => `<button type="button" class="row-thumb" data-lightbox="${escapeHtml(s.id)}" title="点击放大：${escapeHtml(s.title)}"><img data-shot-ref="${escapeHtml(s.id)}" alt="${escapeHtml(s.title)}" loading="lazy" /></button>`
         )
@@ -634,7 +635,7 @@ function buildHtml(data, baseDir, maxBytes) {
 
       const drawerShotsHtml = linkedShots.length
         ? `<div class="drawer-section">
-            <h4 class="drawer-subh">验证过程画面</h4>
+            <h4 class="drawer-subh">验证过程画面 (${linkedShots.length})</h4>
             <div class="drawer-shot-grid">${linkedShots
               .map((s) =>
                 s.dataUri
@@ -1046,7 +1047,8 @@ h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;white-space:now
 .row-left-tags{display:flex;align-items:center;gap:5px;flex-shrink:0}
 .row-title{flex:1;min-width:0;font-weight:600;font-size:13.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row-right{display:flex;align-items:center;gap:6px;flex-shrink:0}
-.row-thumbs{display:flex;align-items:center;gap:4px}
+.row-thumbs{display:flex;align-items:center;gap:4px;max-width:220px;overflow-x:auto;scrollbar-width:none}
+.row-thumbs::-webkit-scrollbar{display:none}
 .row-thumb{padding:0;border:1px solid var(--border);border-radius:4px;overflow:hidden;width:46px;height:28px;background:#e2e8f0;cursor:zoom-in;flex-shrink:0}
 .row-thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .row-thumb:hover{border-color:var(--accent)}
@@ -1133,7 +1135,7 @@ pre.code-block-tall{max-height:62vh}
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="overview">总览</button>
       <button class="tab" data-tab="ac">AC 验收 <span class="tab-count">${acTotal}</span></button>
-      <button class="tab" data-tab="shots">测试流程</button>
+      <button class="tab" data-tab="shots">测试流程 <span class="tab-count">${screenshots.length}</span></button>
       <button class="tab" data-tab="logs">审查与日志 <span class="tab-count">${findings.length + logs.length}</span></button>
     </nav>
   </div>
@@ -1242,8 +1244,8 @@ pre.code-block-tall{max-height:62vh}
   <div class="lb-bar">
     <div class="lb-title" id="lb-title"></div>
     <div class="lb-actions">
-      <button type="button" class="lb-btn" id="lb-prev">← 上一步</button>
-      <button type="button" class="lb-btn" id="lb-next">下一步 →</button>
+      <button type="button" class="lb-btn" id="lb-prev">← 上一张</button>
+      <button type="button" class="lb-btn" id="lb-next">下一张 →</button>
       <button type="button" class="lb-btn" id="lb-zoom">1:1 / 适应</button>
       <button type="button" class="lb-btn" id="lb-close">关闭 (Esc)</button>
     </div>
@@ -1487,7 +1489,8 @@ ${drawerTemplates.join('\n')}
     const item = lbMeta[lbIdx];
     if (!item) return;
     lbImg.src = shotSrcMap.get(item.id) || '';
-    lbTitle.textContent = item.stepLabel ? (item.stepLabel + ' · ' + item.title) : item.title;
+    const prefixTitle = item.stepLabel ? (item.stepLabel + ' · ' + item.title) : item.title;
+    lbTitle.textContent = (lbIdx + 1) + ' / ' + lbMeta.length + ' · ' + prefixTitle;
     lbCap.textContent = '';
     const infoParts = [item.caption, item.route].filter(Boolean);
     if (infoParts.length) {
@@ -1553,18 +1556,19 @@ const result = buildHtml(rawJson, baseDir, args.maxBytes);
 fs.mkdirSync(path.dirname(outputPath), { recursive: true });
 fs.writeFileSync(outputPath, result.html, 'utf8');
 
+const withinLimit = !args.maxBytes || result.byteSize <= args.maxBytes;
 console.log(JSON.stringify({
   ok: true,
   output: outputPath,
   byteSize: result.byteSize,
   sizeHuman: formatKB(result.byteSize),
-  withinLimit: result.byteSize <= args.maxBytes,
+  withinLimit,
   embeddedImages: result.embeddedImages,
   totalScreenshots: result.totalScreenshots,
   warnings: result.warnings,
 }, null, 2));
 
-if (result.byteSize > args.maxBytes) {
+if (args.maxBytes > 0 && result.byteSize > args.maxBytes) {
   console.error(`ERROR: Output size ${formatKB(result.byteSize)} exceeds budget ${formatKB(args.maxBytes)}`);
   process.exit(1);
 }

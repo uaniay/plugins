@@ -326,6 +326,17 @@ function buildHtml(data, baseDir, maxBytes) {
   const p01Count = findings.filter((f) => ['P0', 'P1'].includes(String(f.severity || '').toUpperCase())).length;
   const p2Count = findings.length - p01Count;
 
+  // Map screenshot ID -> owning AC for test-flow presentation
+  const shotToAc = new Map();
+  acList.forEach((ac, idx) => {
+    const acId = ac.id || `AC-${idx + 1}`;
+    for (const sid of ac.screenshotIds || []) {
+      if (!shotToAc.has(sid)) {
+        shotToAc.set(sid, { acId, feature: ac.feature || '', qaStatus: ac.qaStatus || 'N/A', drawerId: `ac-${idx}` });
+      }
+    }
+  });
+
   // Collector for inert <template id="tpl-..."> drawer payloads
   const drawerTemplates = [];
   function registerDrawer(id, bodyHtml) {
@@ -396,29 +407,75 @@ function buildHtml(data, baseDir, maxBytes) {
       </div>`
     : '';
 
-  // 5. Overview: Featured screenshots strip (max 6 visual tiles on first screen)
-  const featuredShots = embeddedShots.slice(0, 6);
-  const featuredShotsHtml = featuredShots.length
-    ? `<div class="card">
-        <div class="card-head">
-          <div class="head-left">
-            <h3>UI 回归关键截图</h3>
-            <span class="chip">精选 ${featuredShots.length} / ${embeddedShots.length} 张</span>
-          </div>
-          <button type="button" class="btn btn-sm" data-goto-tab="shots">查看全部截图 (${screenshots.length}) →</button>
-        </div>
-        <div class="featured-grid">
-          ${featuredShots
-            .map(
-              (s) => `<figure class="shot-tile" data-lightbox="${escapeHtml(s.id)}">
-                <div class="shot-img-wrap"><img data-shot-ref="${escapeHtml(s.id)}" alt="${escapeHtml(s.title)}" loading="lazy" /></div>
-                <figcaption><span class="shot-tile-title">${escapeHtml(s.title)}</span><span class="shot-zoom-icon" aria-hidden="true">⤢</span></figcaption>
-              </figure>`
-            )
-            .join('')}
-        </div>
-      </div>`
+  // 5. Overview: Test Verification Flow (stepper + representative process visuals, no screenshot count)
+  const flowStepperHtml = acList.length
+    ? `<div class="flow-stepper">${acList
+        .map((ac, idx) => {
+          const acId = ac.id || `AC-${idx + 1}`;
+          const st = statusClass(ac.qaStatus);
+          return `<button type="button" class="flow-node flow-node-${st}" data-drawer="ac-${idx}" data-drawer-group="ac" data-drawer-title="${escapeHtml(`${acId} · ${ac.feature || ''}`)}" data-drawer-tag="${escapeHtml(acId)}" title="${escapeHtml(ac.feature || acId)}">
+            <span class="flow-step-num">${String(idx + 1).padStart(2, '0')}</span>
+            <span class="flow-dot flow-dot-${st}"></span>
+            <span class="flow-node-id mono">${escapeHtml(acId)}</span>
+            <span class="flow-node-text">${escapeHtml(ac.feature || '')}</span>
+          </button>`;
+        })
+        .join('<span class="flow-arrow" aria-hidden="true">→</span>')}</div>`
     : '';
+
+  // Pick representative visuals across linked ACs first so the overview reflects the test flow
+  const pickedFlowShots = [];
+  const pickedIds = new Set();
+  for (const ac of acList) {
+    for (const sid of ac.screenshotIds || []) {
+      const s = screenshotMap.get(sid);
+      if (s && s.dataUri && !pickedIds.has(s.id) && pickedFlowShots.length < 6) {
+        pickedIds.add(s.id);
+        pickedFlowShots.push(s);
+        break;
+      }
+    }
+  }
+  for (const s of embeddedShots) {
+    if (pickedFlowShots.length >= 6) break;
+    if (!pickedIds.has(s.id)) {
+      pickedIds.add(s.id);
+      pickedFlowShots.push(s);
+    }
+  }
+
+  const featuredShotsHtml =
+    acList.length || pickedFlowShots.length
+      ? `<div class="card">
+          <div class="card-head">
+            <div class="head-left">
+              <h3>测试验证流程</h3>
+              <span class="chip">${acTotal ? `覆盖 ${acTotal} 个验收环节` : '动态实测链路'}</span>
+            </div>
+            <button type="button" class="btn btn-sm" data-goto-tab="shots">查看完整测试流程 →</button>
+          </div>
+          ${flowStepperHtml}
+          ${
+            pickedFlowShots.length
+              ? `<div class="featured-grid" style="${flowStepperHtml ? 'margin-top:12px;' : ''}">
+                  ${pickedFlowShots
+                    .map((s, i) => {
+                      const owner = shotToAc.get(s.id);
+                      const tagLabel = owner ? owner.acId : `Step ${String(i + 1).padStart(2, '0')}`;
+                      return `<figure class="shot-tile" data-lightbox="${escapeHtml(s.id)}">
+                        <div class="shot-img-wrap">
+                          <span class="shot-step-tag mono">${escapeHtml(tagLabel)}</span>
+                          <img data-shot-ref="${escapeHtml(s.id)}" alt="${escapeHtml(s.title)}" loading="lazy" />
+                        </div>
+                        <figcaption><span class="shot-tile-title">${escapeHtml(s.title)}</span><span class="shot-zoom-icon" aria-hidden="true">⤢</span></figcaption>
+                      </figure>`;
+                    })
+                    .join('')}
+                </div>`
+              : ''
+          }
+        </div>`
+      : '';
 
   // 6. Overview: Compact PR cards + PR detail drawers
   const prCardsHtml = prs
@@ -574,11 +631,10 @@ function buildHtml(data, baseDir, maxBytes) {
           (s) => `<button type="button" class="row-thumb" data-lightbox="${escapeHtml(s.id)}" title="点击放大：${escapeHtml(s.title)}"><img data-shot-ref="${escapeHtml(s.id)}" alt="${escapeHtml(s.title)}" loading="lazy" /></button>`
         )
         .join('');
-      const extraShots = linkedShots.filter((s) => s.dataUri).length - 3;
 
       const drawerShotsHtml = linkedShots.length
         ? `<div class="drawer-section">
-            <h4 class="drawer-subh">关联 UI 截图 (${linkedShots.length})</h4>
+            <h4 class="drawer-subh">验证过程画面</h4>
             <div class="drawer-shot-grid">${linkedShots
               .map((s) =>
                 s.dataUri
@@ -586,7 +642,7 @@ function buildHtml(data, baseDir, maxBytes) {
                       <div class="shot-img-wrap"><img data-shot-ref="${escapeHtml(s.id)}" alt="${escapeHtml(s.title)}" /></div>
                       <figcaption><span class="shot-tile-title">${escapeHtml(s.title)}</span><span class="shot-zoom-icon" aria-hidden="true">⤢</span></figcaption>
                     </figure>`
-                  : `<div class="muted">截图未内嵌：${escapeHtml(s.title)}（${escapeHtml(s.skippedReason || '')}）</div>`
+                  : `<div class="muted">画面未内嵌：${escapeHtml(s.title)}（${escapeHtml(s.skippedReason || '')}）</div>`
               )
               .join('')}</div>
           </div>`
@@ -627,7 +683,7 @@ function buildHtml(data, baseDir, maxBytes) {
         <span class="row-id mono">${escapeHtml(acId)}</span>
         <span class="row-title" title="${escapeHtml(ac.feature || '')}">${escapeHtml(ac.feature || '')}</span>
         <span class="row-right">
-          ${inlineThumbs ? `<span class="row-thumbs">${inlineThumbs}${extraShots > 0 ? `<span class="chip">+${extraShots}</span>` : ''}</span>` : ''}
+          ${inlineThumbs ? `<span class="row-thumbs">${inlineThumbs}</span>` : ''}
           ${ac.reviewStatus ? badge(`审:${ac.reviewStatus}`, ac.reviewStatus) : ''}
           ${badge(`测:${ac.qaStatus || 'N/A'}`, ac.qaStatus || 'N/A')}
           <span class="row-chevron">详情 →</span>
@@ -636,48 +692,89 @@ function buildHtml(data, baseDir, maxBytes) {
     })
     .join('');
 
-  // 9. Tab 3: Screenshots pure visual gallery (canonical single copy of Base64 src)
-  const groupOrder = [];
-  const groupMap = new Map();
-  for (const s of screenshots) {
-    if (!groupMap.has(s.group)) {
-      groupMap.set(s.group, []);
-      groupOrder.push(s.group);
+  // 9. Tab 3: Test Flow Timeline & Visuals (canonical single copy of Base64 src per image, zero screenshot counting)
+  const canonicalRendered = new Set();
+  function renderCanonicalShotTile(s, stepBadge) {
+    if (!s.dataUri) {
+      return `<div class="shot-tile shot-missing">
+        <div class="shot-tile-title">${escapeHtml(s.title)}</div>
+        <div class="muted" style="font-size:12px;margin-top:4px;">${escapeHtml(s.skippedReason || '无图像数据')}</div>
+        ${s.attachmentUrl ? `<a class="link" style="font-size:12px;margin-top:6px;display:inline-block;" href="${escapeHtml(s.attachmentUrl)}" target="_blank" rel="noopener noreferrer">打开原附件 ↗</a>` : ''}
+      </div>`;
     }
-    groupMap.get(s.group).push(s);
+    const isCanonical = !canonicalRendered.has(s.id);
+    if (isCanonical) canonicalRendered.add(s.id);
+    const imgTag = isCanonical
+      ? `<img data-shot-id="${escapeHtml(s.id)}" src="${s.dataUri}" alt="${escapeHtml(s.title)}" loading="lazy" />`
+      : `<img data-shot-ref="${escapeHtml(s.id)}" alt="${escapeHtml(s.title)}" loading="lazy" />`;
+    return `<figure class="shot-tile" data-lightbox="${escapeHtml(s.id)}">
+      <div class="shot-img-wrap">
+        ${stepBadge ? `<span class="shot-step-tag mono">${escapeHtml(stepBadge)}</span>` : ''}
+        ${imgTag}
+      </div>
+      <figcaption>
+        <span class="shot-tile-title" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</span>
+        <span class="shot-zoom-icon" aria-hidden="true">⤢</span>
+      </figcaption>
+    </figure>`;
   }
-  const galleryHtml = groupOrder.length
-    ? groupOrder
-        .map((g) => {
-          const cards = groupMap
-            .get(g)
-            .map((s) => {
-              if (!s.dataUri) {
-                return `<div class="shot-tile shot-missing">
-                  <div class="shot-tile-title">${escapeHtml(s.title)}</div>
-                  <div class="muted" style="font-size:12px;margin-top:4px;">${escapeHtml(s.skippedReason || '无图像数据')}</div>
-                  ${s.attachmentUrl ? `<a class="link" style="font-size:12px;margin-top:6px;display:inline-block;" href="${escapeHtml(s.attachmentUrl)}" target="_blank" rel="noopener noreferrer">打开原附件 ↗</a>` : ''}
-                </div>`;
-              }
-              return `<figure class="shot-tile" data-lightbox="${escapeHtml(s.id)}">
-                <div class="shot-img-wrap"><img data-shot-id="${escapeHtml(s.id)}" src="${s.dataUri}" alt="${escapeHtml(s.title)}" loading="lazy" /></div>
-                <figcaption>
-                  <span class="shot-tile-title" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</span>
-                  <span class="shot-zoom-icon" aria-hidden="true">⤢</span>
-                </figcaption>
-              </figure>`;
-            })
-            .join('');
-          return `<div class="card">
-            <div class="card-head">
-              <div class="head-left"><h3>${escapeHtml(g)}</h3><span class="chip">${groupMap.get(g).length} 张</span></div>
-              <span class="muted" style="font-size:12px;">点击任意截图全屏查看与阅读说明</span>
-            </div>
-            <div class="gallery-grid">${cards}</div>
-          </div>`;
-        })
-        .join('')
-    : `<div class="card"><div class="muted">本次交付未附带 UI 回归截图（例如纯后端变更）。</div></div>`;
+
+  const flowTimelineCards = acList
+    .map((ac, idx) => {
+      const acId = ac.id || `AC-${idx + 1}`;
+      const linked = (ac.screenshotIds || []).map((sid) => screenshotMap.get(sid)).filter(Boolean);
+      const stepNum = String(idx + 1).padStart(2, '0');
+      const st = statusClass(ac.qaStatus);
+      return `<div class="flow-stage">
+        <div class="flow-stage-head">
+          <div class="head-left">
+            <span class="flow-stage-num flow-stage-num-${st}">${stepNum}</span>
+            <span class="row-id mono" style="min-width:auto;">${escapeHtml(acId)}</span>
+            <h3 class="flow-stage-title">${escapeHtml(ac.feature || '')}</h3>
+            ${badge(ac.qaStatus || 'N/A', ac.qaStatus || 'N/A')}
+          </div>
+          <button type="button" class="btn btn-sm" data-drawer="ac-${idx}" data-drawer-group="ac" data-drawer-title="${escapeHtml(`${acId} · ${ac.feature || ''}`)}" data-drawer-tag="${escapeHtml(acId)}">步骤与证据详情 →</button>
+        </div>
+        ${
+          linked.length
+            ? `<div class="gallery-grid" style="margin-top:10px;">${linked.map((s, si) => renderCanonicalShotTile(s, `${stepNum}.${si + 1}`)).join('')}</div>`
+            : `<div class="muted" style="font-size:12.5px;margin-top:6px;">${escapeHtml(redactText(ac.actual || ac.steps || '该环节通过 API / 静态或边界核验完成，点击右侧查看详情。'))}</div>`
+        }
+      </div>`;
+    })
+    .join('');
+
+  // Remaining shots not referenced by any AC, grouped by scene/group
+  const unlinkedOrder = [];
+  const unlinkedGroups = new Map();
+  for (const s of screenshots) {
+    if (canonicalRendered.has(s.id)) continue;
+    if (!unlinkedGroups.has(s.group)) {
+      unlinkedGroups.set(s.group, []);
+      unlinkedOrder.push(s.group);
+    }
+    unlinkedGroups.get(s.group).push(s);
+  }
+  const extraFlowGroupsHtml = unlinkedOrder
+    .map((g, gi) => {
+      const cards = unlinkedGroups
+        .get(g)
+        .map((s, si) => renderCanonicalShotTile(s, `${String(acList.length + gi + 1).padStart(2, '0')}.${si + 1}`))
+        .join('');
+      return `<div class="card">
+        <div class="card-head">
+          <div class="head-left"><h3>${acList.length ? `补充验证场景 · ${escapeHtml(g)}` : escapeHtml(g)}</h3></div>
+          <span class="muted" style="font-size:12px;">点击画面放大查看流程细节</span>
+        </div>
+        <div class="gallery-grid">${cards}</div>
+      </div>`;
+    })
+    .join('');
+
+  const galleryHtml =
+    flowTimelineCards || extraFlowGroupsHtml
+      ? `${flowTimelineCards ? `<div class="card"><div class="card-head"><div class="head-left"><h3>端到端测试验证链路</h3><span class="chip">${acTotal} 个验收步骤</span></div><span class="muted" style="font-size:12px;">按执行顺序呈现各环节画面，点击画面放大、点右侧看步骤明细</span></div><div class="flow-timeline">${flowTimelineCards}</div></div>` : ''}${extraFlowGroupsHtml}`
+      : `<div class="card"><div class="muted">本次交付未附带可视化测试流程画面（例如纯后端变更）。</div></div>`;
 
   // 10. Tab 4: Review findings & logs (compact 1-line rows -> Right Slide-Over Drawer)
   const findingsRowsHtml = findings
@@ -746,15 +843,18 @@ function buildHtml(data, baseDir, maxBytes) {
     })
     .join('');
 
-  // Lightbox metadata (image src read dynamically from canonical data-shot-id)
-  const lightboxPayload = embeddedShots.map((s) => ({
-    id: s.id,
-    title: s.title,
-    caption: s.caption,
-    route: s.route,
-    size: formatKB(s.rawBytes),
-    attachmentUrl: s.attachmentUrl,
-  }));
+  // Lightbox metadata (no screenshot counting or file-size clutter)
+  const lightboxPayload = embeddedShots.map((s) => {
+    const owner = shotToAc.get(s.id);
+    return {
+      id: s.id,
+      stepLabel: owner ? owner.acId : s.group,
+      title: s.title,
+      caption: s.caption,
+      route: s.route,
+      attachmentUrl: s.attachmentUrl,
+    };
+  });
 
   const html = `<!doctype html>
 <html lang="zh-CN">
@@ -840,7 +940,25 @@ h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;white-space:now
 .head-left,.impact-head-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .card-head h3{margin:0;font-size:14.5px;font-weight:700}
 
-/* Visual Shot Tiles (Featured Overview + Gallery + Drawer) */
+/* Visual Shot Tiles & Test Flow Timeline */
+.flow-stepper{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.flow-node{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12.5px;cursor:pointer;max-width:340px;transition:border-color .14s,background .14s}
+.flow-node:hover{border-color:#93c5fd;background:var(--accent-bg)}
+.flow-step-num{font-size:11px;font-weight:700;color:var(--muted)}
+.flow-dot{width:7px;height:7px;border-radius:999px;flex-shrink:0}
+.flow-dot-ok{background:var(--ok)}.flow-dot-warn{background:#d97706}.flow-dot-err{background:var(--err)}.flow-dot-info{background:var(--accent)}
+.flow-node-id{font-weight:700;color:var(--accent);flex-shrink:0}
+.flow-node-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-2)}
+.flow-arrow{color:var(--muted);font-size:12px;font-weight:600}
+.flow-timeline{display:flex;flex-direction:column;gap:14px}
+.flow-stage{border:1px solid var(--border);border-radius:9px;padding:12px 14px;background:var(--bg)}
+.flow-stage-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.flow-stage-num{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:999px;font-size:11.5px;font-weight:700;flex-shrink:0}
+.flow-stage-num-ok{background:var(--ok-bg);color:var(--ok);border:1px solid var(--ok-bd)}
+.flow-stage-num-warn{background:var(--warn-bg);color:var(--warn);border:1px solid var(--warn-bd)}
+.flow-stage-num-err{background:var(--err-bg);color:var(--err);border:1px solid var(--err-bd)}
+.flow-stage-num-info{background:var(--accent-bg);color:var(--accent);border:1px solid var(--accent-bd)}
+.flow-stage-title{margin:0;font-size:14px;font-weight:700;color:var(--text)}
 .featured-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
 .gallery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
 .drawer-shot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
@@ -848,7 +966,8 @@ h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;white-space:now
 .shot-tile:hover{transform:translateY(-1px);box-shadow:0 4px 12px rgba(15,23,42,.08);border-color:#93c5fd}
 .shot-tile:hover .shot-zoom-icon{color:var(--accent)}
 .shot-missing{cursor:default;padding:12px}
-.shot-img-wrap{background:#e2e8f0;aspect-ratio:16/10;overflow:hidden}
+.shot-img-wrap{position:relative;background:#e2e8f0;aspect-ratio:16/10;overflow:hidden}
+.shot-step-tag{position:absolute;top:7px;left:7px;background:rgba(15,23,42,.74);color:#f8fafc;padding:2px 7px;border-radius:5px;font-size:11px;font-weight:600;backdrop-filter:blur(4px)}
 .shot-img-wrap img{width:100%;height:100%;object-fit:cover;display:block}
 .shot-tile figcaption{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 10px;background:var(--surface);border-top:1px solid var(--border)}
 .shot-tile-title{font-weight:600;font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1014,7 +1133,7 @@ pre.code-block-tall{max-height:62vh}
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="overview">总览</button>
       <button class="tab" data-tab="ac">AC 验收 <span class="tab-count">${acTotal}</span></button>
-      <button class="tab" data-tab="shots">UI 截图 <span class="tab-count">${screenshots.length}</span></button>
+      <button class="tab" data-tab="shots">测试流程</button>
       <button class="tab" data-tab="logs">审查与日志 <span class="tab-count">${findings.length + logs.length}</span></button>
     </nav>
   </div>
@@ -1042,9 +1161,9 @@ pre.code-block-tall{max-height:62vh}
         <div class="kpi-sub">建议 ${p2Count} · 日志 ${logs.length}</div>
       </button>
       <button type="button" class="kpi" data-goto-tab="shots">
-        <div class="kpi-top"><span class="kpi-label">视觉与图谱</span><span class="kpi-arrow">查看 →</span></div>
-        <div class="kpi-val">${screenshots.length} 图 · ${impactGraphCount} 图谱</div>
-        <div class="kpi-sub">内嵌 ${formatKB(usedImageBytes)}（离线可用）</div>
+        <div class="kpi-top"><span class="kpi-label">测试流程</span><span class="kpi-arrow">查看 →</span></div>
+        <div class="kpi-val">${acTotal ? `${acTotal} 个验证环节` : (embeddedShots.length ? '动态实测完成' : '静态核验')}</div>
+        <div class="kpi-sub">${impactGraphCount ? `含 ${impactGraphCount} 组影响图谱 · 点击查看流程` : '按步骤查看关键画面与验收链路'}</div>
       </button>
     </div>
 
@@ -1123,8 +1242,8 @@ pre.code-block-tall{max-height:62vh}
   <div class="lb-bar">
     <div class="lb-title" id="lb-title"></div>
     <div class="lb-actions">
-      <button type="button" class="lb-btn" id="lb-prev">← 上一张</button>
-      <button type="button" class="lb-btn" id="lb-next">下一张 →</button>
+      <button type="button" class="lb-btn" id="lb-prev">← 上一步</button>
+      <button type="button" class="lb-btn" id="lb-next">下一步 →</button>
       <button type="button" class="lb-btn" id="lb-zoom">1:1 / 适应</button>
       <button type="button" class="lb-btn" id="lb-close">关闭 (Esc)</button>
     </div>
@@ -1368,9 +1487,9 @@ ${drawerTemplates.join('\n')}
     const item = lbMeta[lbIdx];
     if (!item) return;
     lbImg.src = shotSrcMap.get(item.id) || '';
-    lbTitle.textContent = (lbIdx + 1) + ' / ' + lbMeta.length + ' · ' + item.title;
+    lbTitle.textContent = item.stepLabel ? (item.stepLabel + ' · ' + item.title) : item.title;
     lbCap.textContent = '';
-    const infoParts = [item.caption, item.route, item.size].filter(Boolean);
+    const infoParts = [item.caption, item.route].filter(Boolean);
     if (infoParts.length) {
       const span = document.createElement('span');
       span.textContent = infoParts.join(' · ');

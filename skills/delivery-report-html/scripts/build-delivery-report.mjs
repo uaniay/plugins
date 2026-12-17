@@ -479,53 +479,35 @@ function buildHtml(data, baseDir, maxBytes) {
         </div>`
       : '';
 
-  // 6. Overview: Compact PR cards + PR detail drawers
-  const prCardsHtml = prs
-    .map((pr, idx) => {
-      const shaShort = String(pr.headSha || '').slice(0, 10);
-      const url = safeUrl(pr.prUrl);
-      const drawerId = `pr-${idx}`;
-      registerDrawer(
-        drawerId,
-        `<div class="drawer-section">
-          <div class="drawer-kv-row">
-            ${badge(pr.status || 'OPEN', pr.status || 'OPEN')}
-            ${pr.ciStatus ? badge(`CI: ${pr.ciStatus}`, pr.ciStatus) : ''}
-            ${url ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(pr.prLabel || '打开 PR')} ↗</a>` : ''}
-          </div>
-          <div class="kv-grid" style="margin-top:12px;">
-            <div><span class="kv-k">仓库</span><div class="kv-v">${escapeHtml(pr.repo || '-')}</div></div>
-            <div><span class="kv-k">分支方向</span><div class="kv-v mono">${escapeHtml(pr.branch || '-')} → ${escapeHtml(pr.targetBranch || '-')}</div></div>
-            <div><span class="kv-k">开发基线</span><div class="kv-v mono">${escapeHtml(pr.baseBranch || '-')}</div></div>
-            <div><span class="kv-k">HEAD SHA</span><div class="kv-v mono"><span class="copyable" data-copy="${escapeHtml(pr.headSha || '')}" title="点击复制">${escapeHtml(pr.headSha || '-')}</span></div></div>
-          </div>
-          ${pr.conflictNote ? `<div class="pr-note" style="margin-top:12px;">${escapeHtml(redactText(pr.conflictNote))}</div>` : ''}
-        </div>`
-      );
-      return `<div class="pr-card">
-        <div class="pr-card-head">
-          <div class="pr-title-col">
-            <div class="pr-repo">${escapeHtml(pr.repo || 'Repository')}</div>
-            <div class="pr-branch mono" title="${escapeHtml(`${pr.branch || '-'} → ${pr.targetBranch || '-'}`)}">${escapeHtml(pr.branch || '-')} → ${escapeHtml(pr.targetBranch || '-')}</div>
-          </div>
-          <div class="pr-badges">
-            ${badge(pr.status || 'OPEN', pr.status || 'OPEN')}
-            ${pr.ciStatus ? badge(`CI: ${pr.ciStatus}`, pr.ciStatus) : ''}
-            ${pr.conflictNote ? '<span class="badge badge-warn">有冲突</span>' : ''}
-          </div>
-        </div>
-        <div class="pr-foot">
-          <span class="muted mono">SHA ${escapeHtml(shaShort || '-')}</span>
-          <div class="pr-foot-actions">
-            ${url ? `<a class="link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(pr.prLabel || 'PR')} ↗</a>` : ''}
-            <button type="button" class="link-btn" data-drawer="${drawerId}" data-drawer-title="${escapeHtml(`${pr.repo || 'Repository'} · ${pr.prLabel || 'PR 详情'}`)}" data-drawer-tag="PR">详情 →</button>
-          </div>
-        </div>
-      </div>`;
-    })
-    .join('');
+  // 6. Overview: Unified PR Drawer (keeps Overview ultra-clean; PR quick links are already in Topbar)
+  registerDrawer(
+    'prs',
+    prs.length
+      ? prs
+          .map((pr) => {
+            const url = safeUrl(pr.prUrl);
+            return `<div class="drawer-section pr-drawer-item">
+              <div class="drawer-kv-row" style="justify-content:space-between;">
+                <strong>${escapeHtml(pr.repo || 'Repository')}</strong>
+                <div class="drawer-kv-row">
+                  ${badge(pr.status || 'OPEN', pr.status || 'OPEN')}
+                  ${pr.ciStatus ? badge(`CI: ${pr.ciStatus}`, pr.ciStatus) : ''}
+                  ${url ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(pr.prLabel || '打开 PR')} ↗</a>` : ''}
+                </div>
+              </div>
+              <div class="kv-grid" style="margin-top:8px;">
+                <div><span class="kv-k">分支方向</span><div class="kv-v mono">${escapeHtml(pr.branch || '-')} → ${escapeHtml(pr.targetBranch || '-')}</div></div>
+                <div><span class="kv-k">开发基线</span><div class="kv-v mono">${escapeHtml(pr.baseBranch || '-')}</div></div>
+                <div><span class="kv-k">HEAD SHA</span><div class="kv-v mono"><span class="copyable" data-copy="${escapeHtml(pr.headSha || '')}" title="点击复制">${escapeHtml(pr.headSha || '-')}</span></div></div>
+              </div>
+              ${pr.conflictNote ? `<div class="pr-note" style="margin-top:8px;">${escapeHtml(redactText(pr.conflictNote))}</div>` : ''}
+            </div>`;
+          })
+          .join('')
+      : '<div class="muted">暂无关联 PR 记录。</div>'
+  );
 
-  // 7. Overview: 3 Summary Entry Cards (Scope / Impact / Plan) -> Full content in Drawer
+  // 7. Overview: Impact summary strip (paired with SVG Impact Graphs) + 3 compact bottom entry cards (Scope / Plan / PRs)
   const scope = data.scope || {};
   const scopeGoals = scope.goals || [];
   const scopeNonGoals = scope.nonGoals || [];
@@ -544,6 +526,7 @@ function buildHtml(data, baseDir, maxBytes) {
     { key: '前端', title: '前端页面与交互入口', items: impact.frontend || [], empty: '无前端改动' },
     { key: '相邻', title: '相邻模块与回归面', items: impact.adjacent || [], empty: '无额外相邻模块影响' },
   ];
+  const impactTotalCount = impactCols.reduce((sum, c) => sum + c.items.length, 0);
   const impactPreviewItems = impactCols.flatMap((c) => c.items.slice(0, 1).map((txt) => `[${c.key}] ${txt}`)).slice(0, 2);
   registerDrawer(
     'impact',
@@ -553,6 +536,37 @@ function buildHtml(data, baseDir, maxBytes) {
       )
       .join('')
   );
+
+  const impactGraphsList = Array.isArray(data.impactGraphs) ? data.impactGraphs : [];
+  const graphSwitchHtml =
+    impactGraphsList.length > 1
+      ? `<div class="filter-group" id="graph-switcher">
+          <button type="button" class="pill active" data-graph-idx="all">全部图谱</button>
+          ${impactGraphsList
+            .map(
+              (g, i) => `<button type="button" class="pill" data-graph-idx="${i}">${g.kind === 'backend' ? '后端 API' : '前端页面'}</button>`
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  const impactHeroHtml = `<div class="impact-hero">
+    <div class="card card-compact impact-summary-bar" data-drawer="impact" data-drawer-title="系统影响范围明细" data-drawer-tag="Impact">
+      <div class="impact-bar-top">
+        <div class="head-left">
+          <h3 style="margin:0;font-size:14.5px;">影响范围</h3>
+          ${impactCols.map((c) => `<span class="chip">${escapeHtml(c.key)} ${c.items.length}</span>`).join('')}
+          ${impactTotalCount === 0 ? '<span class="muted" style="font-size:12px;">未登记文本影响项</span>' : ''}
+        </div>
+        <div class="head-left">
+          ${graphSwitchHtml}
+          <span class="link-btn">影响明细 →</span>
+        </div>
+      </div>
+      ${impactPreviewItems.length ? `<div class="impact-bar-preview">${impactPreviewItems.map((t) => `<span class="impact-preview-chip">${escapeHtml(redactText(t))}</span>`).join('')}</div>` : ''}
+    </div>
+    <div id="impact-graphs-wrap">${impactGraphsHtml}</div>
+  </div>`;
 
   const plan = data.plan || {};
   const planBullets = plan.summaryBullets || [];
@@ -579,6 +593,9 @@ function buildHtml(data, baseDir, maxBytes) {
     return `<ul class="preview-list">${sliced.map((x) => `<li>${escapeHtml(redactText(x))}</li>`).join('')}</ul>`;
   }
 
+  const prPreviewItems = prs.map((pr) => `${pr.repo || 'Repo'} · ${pr.branch || '-'} → ${pr.targetBranch || '-'}${pr.conflictNote ? '（有冲突）' : ''}`);
+  const prConflictCount = prs.filter((p) => p.conflictNote).length;
+
   const summaryCardsHtml = `<div class="summary-cards-grid">
     <div class="summary-card" data-drawer="scope" data-drawer-title="需求目标与范围边界（Scope Lock）" data-drawer-tag="Scope">
       <div class="summary-card-head">
@@ -592,16 +609,6 @@ function buildHtml(data, baseDir, maxBytes) {
       </div>
       ${renderPreviewBullets(scopeGoals, '未填写范围目标')}
     </div>
-    <div class="summary-card" data-drawer="impact" data-drawer-title="系统影响范围" data-drawer-tag="Impact">
-      <div class="summary-card-head">
-        <h4>系统影响</h4>
-        <span class="link-btn">详情 →</span>
-      </div>
-      <div class="summary-chips">
-        ${impactCols.map((c) => `<span class="chip">${escapeHtml(c.key)} ${c.items.length}</span>`).join('')}
-      </div>
-      ${renderPreviewBullets(impactPreviewItems, '无显式系统影响条目')}
-    </div>
     <div class="summary-card" data-drawer="plan" data-drawer-title="实施方案（Plan）" data-drawer-tag="Plan">
       <div class="summary-card-head">
         <h4>实施方案</h4>
@@ -609,9 +616,20 @@ function buildHtml(data, baseDir, maxBytes) {
       </div>
       <div class="summary-chips">
         <span class="chip">要点 ${planBullets.length}</span>
-        ${planFullClean ? `<span class="chip">原文 ${formatKB(Buffer.byteLength(planFullClean, 'utf8'))}</span>` : ''}
+        ${planFullClean ? '<span class="chip">含完整方案</span>' : ''}
       </div>
       ${renderPreviewBullets(planBullets, '暂无 Plan 摘要')}
+    </div>
+    <div class="summary-card" data-drawer="prs" data-drawer-title="代码仓库与 Pull Requests" data-drawer-tag="PR">
+      <div class="summary-card-head">
+        <h4>仓库与 PR</h4>
+        <span class="link-btn">详情 →</span>
+      </div>
+      <div class="summary-chips">
+        <span class="chip">${prs.length} 个 PR</span>
+        ${prConflictCount ? `<span class="badge badge-warn">冲突 ${prConflictCount}</span>` : ''}
+      </div>
+      ${renderPreviewBullets(prPreviewItems, '无关联 PR')}
     </div>
   </div>`;
 
@@ -739,7 +757,7 @@ function buildHtml(data, baseDir, maxBytes) {
         ${
           linked.length
             ? `<div class="gallery-grid" style="margin-top:10px;">${linked.map((s, si) => renderCanonicalShotTile(s, `${stepNum}.${si + 1}`)).join('')}</div>`
-            : `<div class="muted" style="font-size:12.5px;margin-top:6px;">${escapeHtml(redactText(ac.actual || ac.steps || '该环节通过 API / 静态或边界核验完成，点击右侧查看详情。'))}</div>`
+            : `<div class="muted flow-stage-note">${escapeHtml(redactText(ac.actual || ac.steps || '该环节通过 API / 静态或边界核验完成，点击右侧查看详情。'))}</div>`
         }
       </div>`;
     })
@@ -960,6 +978,15 @@ h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;white-space:now
 .flow-stage-num-err{background:var(--err-bg);color:var(--err);border:1px solid var(--err-bd)}
 .flow-stage-num-info{background:var(--accent-bg);color:var(--accent);border:1px solid var(--accent-bd)}
 .flow-stage-title{margin:0;font-size:14px;font-weight:700;color:var(--text)}
+.flow-stage-note{font-size:12.5px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.impact-hero{margin-bottom:14px}
+.impact-summary-bar{cursor:pointer;margin-bottom:10px;transition:border-color .15s}
+.impact-summary-bar:hover{border-color:#93c5fd}
+.impact-bar-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.impact-bar-preview{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.impact-preview-chip{font-size:12px;color:var(--text-2);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:3px 8px;max-width:560px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pr-drawer-item{padding-bottom:14px;border-bottom:1px solid var(--border)}
+.pr-drawer-item:last-child{border-bottom:0;padding-bottom:0}
 .featured-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
 .gallery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
 .drawer-shot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
@@ -982,7 +1009,7 @@ h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;white-space:now
 .impact-gaps>summary{cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none}
 .impact-gaps>summary::-webkit-details-marker{display:none}
 .impact-gaps-body{margin-top:6px;padding-top:6px;border-top:1px solid var(--warn-bd)}
-.impact-svg-wrap{overflow:auto;max-height:460px;border:1px solid var(--border);border-radius:8px;background:#f8fafc}
+.impact-svg-wrap{overflow:auto;max-height:340px;border:1px solid var(--border);border-radius:8px;background:#f8fafc}
 .impact-svg-node{cursor:pointer}
 .impact-svg-node:hover rect{stroke-width:2.4;filter:drop-shadow(0 2px 4px rgba(37,99,235,.15))}
 .impact-legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:7px}
@@ -1169,11 +1196,9 @@ pre.code-block-tall{max-height:62vh}
       </button>
     </div>
 
+    ${impactHeroHtml}
+
     ${featuredShotsHtml}
-
-    ${impactGraphsHtml}
-
-    ${prs.length ? `<div class="card"><div class="card-head"><h3>Pull Requests</h3><span class="chip">${prs.length} 个仓库</span></div><div class="pr-grid">${prCardsHtml}</div></div>` : ''}
 
     ${summaryCardsHtml}
   </section>
@@ -1409,6 +1434,16 @@ ${drawerTemplates.join('\n')}
       drawerNavList = [];
       drawerNavIdx = -1;
       showDrawerContent(btn.dataset.impactDrawerTitle || '图谱详情', '影响图谱', body ? body.innerHTML : target.innerHTML, { wide: true });
+    });
+  });
+  document.querySelectorAll('#graph-switcher [data-graph-idx]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const idx = btn.dataset.graphIdx;
+      document.querySelectorAll('#graph-switcher [data-graph-idx]').forEach((b) => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('#impact-graphs-wrap .impact-card').forEach((card, i) => {
+        card.style.display = idx === 'all' || String(i) === idx ? '' : 'none';
+      });
     });
   });
 

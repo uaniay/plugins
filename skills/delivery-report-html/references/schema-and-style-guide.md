@@ -12,7 +12,7 @@
 2. **视觉优先与概要/详情分层原则**：
    - **首屏与各 Tab 只展示概要和图**：
      - 顶部粘性单行头仅放「结论徽章 + 标题 + PR 直达按钮 + 概况/待处理抽屉按钮」及 4 个 Tab（`总览` / `AC 验收` / `测试流程` / `审查与日志`）；`attentionBanner` 收敛为单行截断提醒条，点击右侧按钮在抽屉查看全部事项；
-     - `总览` Tab 聚焦两大核心：4 张可点击 KPI 概要卡 + **影响范围与爆炸半径**（左侧 6 维离线 SVG 雷达图 + 右侧 L1–L5 关键安全事实/风险/已排除/合并前验证速览，原有后端/前端 SVG 调用链图谱收进右侧宽抽屉供按需下钻）+ **测试验证流程**（横向步骤条 + 各环节代表画面），底部收口为 3 张极简入口卡（需求范围 / 实施方案 / 仓库与 PR）；
+     - `总览` Tab 聚焦两大核心：4 张可点击 KPI 概要卡 + **影响范围与爆炸半径**（顶部「受影响业务模块（按前端菜单/后端反查）」卡片条 + 左栏 6 维离线 SVG 雷达图 + 右栏 L1–L5 关键安全事实/风险/已排除/合并前验证速览，原有后端/前端 SVG 调用链图谱收进右侧宽抽屉供按需下钻）+ **测试验证流程**（横向步骤条 + 各环节代表画面），底部收口为 3 张极简入口卡（需求范围 / 实施方案 / 仓库与 PR）；
      - `AC 验收` 与 `审查与日志` Tab 仅展示极简单行条目（AC 行附带迷你预览画面，不显示截图张数），不平铺长路径、步骤、说明或日志正文；
      - `测试流程` Tab 按验收步骤顺序完整呈现端到端验证链路与全部过程画面（每张画面仅标步骤号与单行标题）；**不限制截图数量**，画面数量完全由业务复杂度与实际 UI 操作步骤自然决定（默认全量内嵌、不截断）；完整说明与路由统一放在全屏灯箱底部栏展示；
    - **详情统一由右侧滑出抽屉（Slide-Over Drawer）与折叠块承载**：
@@ -139,5 +139,5 @@
 
 ## 3. 爆炸半径雷达图与图谱影响分析
 
-- **6 维爆炸半径与 L1–L5 实证**：遵循 [blast-radius-analysis.md](./blast-radius-analysis.md)，填写 `blastRadius`（`overallLevel`、`whatItDoes`、6 维 `dimensions`、`safetyFacts`、`risks`、`clearedRisks`、`beforeMerge`），输出首屏离线 6 维 SVG 雷达图与右侧证据抽屉。
+- **6 维爆炸半径、业务菜单模块与 L1–L5 实证**：遵循 [blast-radius-analysis.md](./blast-radius-analysis.md)，填写 `blastRadius`（`overallLevel`、`whatItDoes`、`affectedModules[]`、6 维 `dimensions`、`safetyFacts`、`risks`、`clearedRisks`、`beforeMerge`），输出首屏业务模块卡片条 + 离线 6 维 SVG 雷达图与右侧证据抽屉。
 - **图谱调用链溯源**：遵循 [graph-impact-analysis.md](./graph-impact-analysis.md) 与 [impact-graph-schema.md](./impact-graph-schema.md)，沿用 `impact`、`plan.fullText`、`attentionBanner.items` 与 `impactGraphs` 输出离线 SVG 调用链图谱与同源明细（默认收进「调用链图谱 →」右侧宽抽屉，并支持从雷达图对应维度直达）。

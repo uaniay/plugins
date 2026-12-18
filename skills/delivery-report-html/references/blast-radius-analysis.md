@@ -50,17 +50,32 @@
 
 ---
 
-## 3. 映射到 `report-data.json`（6 维爆炸半径雷达图）
+## 3. 面向业务的受影响模块归属（按前端菜单 / 后端反查 4 级规范）
 
-`scripts/render-blast-radius.mjs` 固定渲染以下 **6 维工程全景雷达图**（`score: 0~100`，分值越高代表该维度爆炸半径越大/风险越集中）：
+为了同时服务**业务审阅**（一眼看懂影响了系统里的哪些菜单功能），`blastRadius.affectedModules[]` 必须把代码改动翻译为业务可读的菜单路径或业务域，并严格遵守以下 **4 级溯源优先级**（严禁凭猜测编造前端菜单）：
+
+| 优先级 | `sourceKind` | 适用场景与溯源方式 | 页面展示角标 |
+| --- | --- | --- | --- |
+| 1 | `FRONTEND_MENU` | 改动涉及前端：直接核查前端路由表（`router/**`）、菜单配置与 i18n 文案，写出真实菜单路径（如 `客户管理 > 详情页 > 任务活动`） | `前端菜单直连` |
+| 2 | `API_REVERSE_MAP` | **仅改后端未改前端**：沿 `后端改动方法 → 现有 API 路径 → 前端 API 封装（apis/**）→ 页面组件（views/**）→ 路由/菜单定义` 跨仓反查真实前端菜单 | `后端反查菜单` |
+| 3 | `BACKEND_DOMAIN` | 纯后台无前端界面（定时 Job / MQ / 邮件通知 / Webhook / OpenAPI）：按 Controller 路由前缀、Swagger Tag、Service 业务目录或 `.devloop/` 模块表归类，并明确写无前端菜单 | `纯后台·无菜单` |
+| 4 | `GLOBAL` / `UNCONFIRMED` | 命中全局拦截器/公共基座时标 `GLOBAL` 并列核心一级菜单；缺源码或动态路由无法静查时标 `UNCONFIRMED` 并计入雷达「未验证敞口」 | `全局/公共模块` / `菜单待确认` |
+
+> **写作约束**：每张模块卡片的 `businessImpact` 用业务听得懂的一句话说明（如“客户详情页新增重复任务创建/编辑/删除，普通任务不受影响”），技术路径与代码映射依据放入 `menuEvidence` / `routes` / `apis`，由右侧抽屉承载。
+
+---
+
+## 4. 映射到 `report-data.json`（6 维爆炸半径雷达图 + 业务模块）
+
+`scripts/render-blast-radius.mjs` 固定渲染以下 **6 维工程全景雷达图**（`score: 0~100`，分值越高代表该维度爆炸半径越大/风险越集中）；每维 `metric` 请保持精简短语（建议 ≤ 12 个汉字，避免冗长句子）：
 
 | `dimensions[].key` | 中文轴标签 | 评估内容 | 评分参考（0–100） |
 | --- | --- | --- | --- |
-| `backendModules` | 后端模块 | 修改/连带的服务、类、方法数量与跨模块耦合度 | 0=无；20=单方法；50=跨服务；80+=核心公共层 |
+| `backendModules` | 业务服务/后端 | 修改/连带的服务、类、方法数量与跨模块耦合度 | 0=无；20=单方法；50=跨服务；80+=核心公共层 |
 | `apiContracts` | API 契约 | 受影响现有 API 数量、请求/响应 JSON 兼容面 | 0=无；30=仅新增可选字段；60=多现有接口；85+=破坏性契约 |
-| `frontendPages` | 前端页面 | 受影响路由、页面功能、共享组件/弹窗覆盖面 | 0=无；30=单页局部；60=多详情页/通用组件；85+=全局布局/拦截器 |
-| `dataPersistence` | 数据与持久化 | 库表迁移、可空列/历史数据兼容、索引、缓存/状态 | 0=无；30=纯查询；55=新增可空列/索引；85+=数据回填/破坏性变更 |
-| `hiddenDependencies` | 隐性/非Grep依赖 | SQL 别名、三方库行为、微任务/清理、开关、跨服务/三层外下游 | 0=已核查无；35=1 处可控隐含语义；70+=多处跨边界隐性耦合 |
+| `frontendPages` | 前端菜单/页面 | 受影响路由、页面功能、共享组件/弹窗覆盖面 | 0=无；30=单页局部；60=多详情页/通用组件；85+=全局布局/拦截器 |
+| `dataPersistence` | 数据与表结构 | 库表迁移、可空列/历史数据兼容、索引、缓存/状态 | 0=无；30=纯查询；55=新增可空列/索引；85+=数据回填/破坏性变更 |
+| `hiddenDependencies` | 隐性跨层依赖 | SQL 别名、三方库行为、微任务/清理、开关、跨服务/三层外下游 | 0=已核查无；35=1 处可控隐含语义；70+=多处跨边界隐性耦合 |
 | `unverifiedExposure` | 未验证敞口 | `UNPROVEN`/L1 关键事实、未达 L4/L5 的风险、图谱覆盖缺口 | 0~15=关键事实均达 L4/L5 且无缺口；50+=存在未实证或覆盖不足 |
 
 ### 完整 JSON 结构示例
@@ -75,6 +90,36 @@
       "旧任务可空 series_id 保持单条完成语义，不会触发批量联动。"
     ]
   },
+  "affectedModules": [
+    {
+      "id": "mod-1",
+      "menuPath": "客户管理 > 详情页（Contact/Company/Deal）> 任务活动",
+      "moduleName": "客户详情 · 重复任务",
+      "changeSide": "FULLSTACK",
+      "sourceKind": "FRONTEND_MENU",
+      "impactLevel": "MEDIUM",
+      "businessImpact": "客户详情页新增重复任务创建/编辑/删除，普通任务不受影响",
+      "verificationStatus": "PASS",
+      "routes": ["/leads/contactDetails", "/leads/companiesdetails", "/deals/details"],
+      "apis": ["POST /api/crm/tasks", "DELETE /api/crm/tasks"],
+      "menuEvidence": "src/router/leads.ts + ActivityCard.vue",
+      "acIds": ["AC-UI-DETAIL"]
+    },
+    {
+      "id": "mod-2",
+      "menuPath": "商机管理 > Pipeline 阶段视图 > 任务选择弹窗",
+      "moduleName": "Pipeline 任务候选分页",
+      "changeSide": "BACKEND_ONLY",
+      "sourceKind": "API_REVERSE_MAP",
+      "impactLevel": "HIGH",
+      "businessImpact": "纯后端查询谓词修复，反查前端路由确认覆盖 Pipeline 候选列表分页",
+      "verificationStatus": "PASS",
+      "routes": ["/deals/pipeline"],
+      "apis": ["GET /api/crm/tasks/v2"],
+      "menuEvidence": "TasksV2Service -> apis/customer/overview.ts -> PipelineView.vue",
+      "acIds": ["AC-STAGE"]
+    }
+  ],
   "dimensions": [
     { "key": "backendModules", "score": 45, "metric": "2 服务 · 3 方法", "items": ["Services/TasksV2Service.cs:773"] },
     { "key": "apiContracts", "score": 50, "metric": "2 个现有接口", "items": ["GET /api/crm/tasks/v2 向后兼容"] },
